@@ -169,10 +169,10 @@ index 000000000..b709124c7
 +};
 diff --git a/arch/arm64/boot/dts/qcom/sm6225-xiaomi-fog.dts b/arch/arm64/boot/dts/qcom/sm6225-xiaomi-fog.dts
 new file mode 100644
-index 000000000..eb84b8392
+index 000000000..d32b8b542
 --- /dev/null
 +++ b/arch/arm64/boot/dts/qcom/sm6225-xiaomi-fog.dts
-@@ -0,0 +1,1452 @@
+@@ -0,0 +1,1365 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2026 Damir00109 <internet00109@gmail.com>
@@ -186,7 +186,6 @@ index 000000000..eb84b8392
 +#include <dt-bindings/input/linux-event-codes.h>
 +#include <dt-bindings/clock/qcom,rpmcc.h>
 +#include <dt-bindings/interrupt-controller/irq.h>
-+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 +
 +/ {
 +	qcom,msm-id = <0x206 0x10000>;
@@ -236,7 +235,6 @@ index 000000000..eb84b8392
 +			linux,code = <SW_RFKILL_ALL>;
 +			debounce-interval = <10>;
 +		};
-+
 +	};
 +
 +	chosen {
@@ -425,12 +423,6 @@ index 000000000..eb84b8392
 +			regulator-min-microvolt = <1800000>;
 +			regulator-max-microvolt = <2000000>;
 +			regulator-allow-set-load;
-+			/* Stock DT marks the silead rail always-on; without
-+			 * it RPM may hold the LDO in low-power mode and the
-+			 * sensor browns out during scans (ESD latch + SPI
-+			 * timeouts, see docs/FINGERPRINT.md). */
-+			regulator-always-on;
-+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		pm6125_l10a: l10 {
@@ -455,12 +447,9 @@ index 000000000..eb84b8392
 +			regulator-max-microvolt = <1952000>;
 +		};
 +
-+		/* WCD937x VDD_BUCK — vendor cdc-vdd-buck-voltage = 1.8 V fixed.
-+		 * A wide range makes RPM pick 1.704 V, raising codec AUX
-+		 * analog noise floor (white noise on speaker path). */
 +		pm6125_l14a: l14 {
-+			regulator-min-microvolt = <1800000>;
-+			regulator-max-microvolt = <1800000>;
++			regulator-min-microvolt = <1704000>;
++			regulator-max-microvolt = <1904000>;
 +			regulator-allow-set-load;
 +		};
 +
@@ -605,7 +594,6 @@ index 000000000..eb84b8392
 +	 * Pin 120 is UFS_RESET (output-only); extend gpio-range to 121.
 +	 */
 +	gpio-ranges = <&tlmm 0 0 121>;
-+
 +
 +	ufs_reset_default: ufs-reset-default {
 +		config {
@@ -788,36 +776,6 @@ index 000000000..eb84b8392
 +			/* Keep off at boot: this is the 800mA flash strobe line. */
 +			linux,default-trigger = "none";
 +		};
-+
-+	};
-+};
-+
-+/*
-+ * Silead fingerprint sensor — AP-side wrapper only.  SPI/QUP belongs to
-+ * the sileadta TrustZone app; this node feeds power/reset/IRQ to
-+ * drivers/misc/silead_fp.c which exposes /dev/silead_fp with the vendor
-+ * ioctl contract.  Stock DT: soc/silead_fp (sil,silead_fp), qup-id 6,
-+ * 4.8 MHz, avdd/vddio = pm6125_l9, gpios 100/104/83.
-+ */
-+/ {
-+	silead_fp {
-+		compatible = "sil,silead_fp";
-+		reg = <0>;
-+		qcom,qup-id = <6>;
-+		spi-max-frequency = <0x493e00>;
-+
-+		avdd-supply = <&pm6125_l9a>;
-+		vddio-supply = <&pm6125_l9a>;
-+		avdd-gpios = <&tlmm 100 GPIO_ACTIVE_HIGH>;
-+		rst-gpios = <&tlmm 104 GPIO_ACTIVE_HIGH>;
-+		irq-gpios = <&tlmm 83 GPIO_ACTIVE_HIGH>;
-+
-+		interrupt-parent = <&tlmm>;
-+		interrupts = <83 IRQ_TYPE_EDGE_RISING>;
-+
-+		/* No pinctrl-0: khaje-pinctrl and gpiod fight over the pin
-+		 * (pinctrl and gpiod cannot claim the same TLMM pin). */
-+		status = "okay";
 +	};
 +};
 +
@@ -838,13 +796,6 @@ index 000000000..eb84b8392
 +	status = "disabled";
 +};
 +
-+/*
-+ * Fingerprint slot: QUPv3 SE5 (spi@4a94000).  Do NOT enable it.
-+ * Android drives the sensor from the TEE via qsee_spi(dev_id 5); the SE5
-+ * register block is closed to the non-secure world — probing geni-spi on it
-+ * hangs the SoC (screen frozen, no USB).  See docs/FINGERPRINT.md.
-+ */
-+
 +/ {
 +	spi_gpio_ts: spi {
 +		compatible = "spi-gpio";
@@ -859,23 +810,42 @@ index 000000000..eb84b8392
 +		num-chipselects = <1>;
 +
 +		touch@0 {
-+			compatible = "focaltech,fts";
++			/*
++			 * Novatek NT36525B behind the BOE panel (Android panel
++			 * c3q_35_02_0a).  Xinli FT8006S units need the FocalTech node:
++			 *   compatible = "focaltech,fts";
++			 *   interrupts = <80 IRQ_TYPE_EDGE_FALLING>;
++			 *   reset-gpios = <&tlmm 86 GPIO_ACTIVE_HIGH>;
++			 *   focaltech,max-touch-number = <10>;
++			 *   focaltech,display-coords = <0 0 719 1649>;
++			 * and none of the novatek,* / touchscreen-size-* / panel lines.
++			 */
++			compatible = "novatek,NVT-ts-spi";
 +			reg = <0>;
-+			/* bitbang — keep modest */
++			/* bitbang - keep modest; stock uses the hardware SPI at 9.6 MHz */
 +			spi-max-frequency = <1000000>;
 +
 +			interrupt-parent = <&tlmm>;
-+			interrupts = <80 IRQ_TYPE_EDGE_FALLING>;
-+			/* pull-up on IRQ only — reset via gpiod alone */
++			/* INT idles low and pulses high (stock int_trigger_type=1) */
++			interrupts = <80 IRQ_TYPE_EDGE_RISING>;
++			/* pull-up on IRQ only - reset via gpiod alone */
 +			pinctrl-names = "default";
 +			pinctrl-0 = <&ts_int_default>;
 +
-+			reset-gpios = <&tlmm 86 GPIO_ACTIVE_HIGH>;
-+			/* irq via interrupts= + pinctrl pull-up; skip irq-gpios
-+			 * (double-claim with pinctrl). Driver uses spi->irq. */
++			/* RESX is active low: logical 1 = chip held in reset */
++			reset-gpios = <&tlmm 86 GPIO_ACTIVE_LOW>;
 +
-+			focaltech,max-touch-number = <10>;
-+			focaltech,display-coords = <0 0 719 1649>;
++			/*
++			 * The firmware lives in SRAM and is lost on every panel reset:
++			 * follow the panel and download it again after each prepare.
++			 */
++			panel = <&panel>;
++
++			firmware-name = "novatek_ts_fw.bin";
++			novatek,swrst-n8-addr = <0x3f0fe>;
++			novatek,spi-rd-fast-addr = <0x3f310>;
++			touchscreen-size-x = <720>;
++			touchscreen-size-y = <1650>;
 +		};
 +	};
 +};
@@ -932,14 +902,6 @@ index 000000000..eb84b8392
 +&i2c2 {
 +	status = "okay";
 +	clock-frequency = <400000>;
-+
-+	/*
-+	 * SE-DMA wedges this serial engine on multi-hundred-byte transfers
-+	 * (SN100U SET_CONFIG frames up to 254 B hard-reset the SoC); pin the
-+	 * bus to PIO/FIFO mode.  Stock Android streams the same frames over
-+	 * i2c-1 @4a88000 fine.
-+	 */
-+	qcom,no-dma;
 +
 +	smb1351@55 {
 +		compatible = "summit,smb1351";
@@ -1131,23 +1093,21 @@ index 000000000..eb84b8392
 +
 +/* Exclusive with &wifi — same MMIO @ 0xc800000 */
 +
-+/* Mic capture bring-up: enable LPASS audio for WCD937x TX path only.
-+ * Playback/speaker links are intentionally absent for now.
-+ * See docs/STABLE-BRANCH.md and docs/audio/. */
++/* Audio is disabled on the stable branch — see docs/STABLE-BRANCH.md */
 +&lpass_rx_macro {
-+	status = "okay";
++	status = "disabled";
 +};
 +
 +&lpass_tx_macro {
-+	status = "okay";
++	status = "disabled";
 +};
 +
 +&lpass_va_macro {
-+	status = "okay";
++	status = "disabled";
 +};
 +
 +&swr0 {
-+	status = "okay";
++	status = "disabled";
 +
 +	/* WCD937x RX half on the rx SoundWire master (speaker/hp path) */
 +	wcd937x_rx: codec@0,4 {
@@ -1160,22 +1120,15 @@ index 000000000..eb84b8392
 +};
 +
 +&swr1 {
-+	status = "okay";
++	status = "disabled";
 +
 +	/* WCD937x TX half on the VA SoundWire master (mic capture) */
 +	wcd937x_tx: codec@0,3 {
 +		compatible = "sdw20217010a00";
 +		reg = <0 3>;
 +
-+		/*
-+		 * Vendor qcom,tx_swr_ch_map + VA-master qcom,swr-port-mapping:
-+		 * codec port1 (ADC1)   -> master port 1, lane 0
-+		 * codec port2 (ADC2/3) -> master port 2, lanes 0/1
-+		 * codec ports 3/4 (DMIC/MBHC) -> master port 3, lanes 0-3
-+		 * (codec ports 3 and 4 share master port 3, like vendor)
-+		 */
-+		qcom,tx-port-mapping = <1 2 3 3>;
-+		qcom,tx-channel-mapping = /bits/ 8 <1 1 2 1 2 3 1 2 3 4 4>;
++		qcom,tx-port-mapping = <1 1 2 3>;
++		qcom,tx-channel-mapping = /bits/ 8 <1 2 1 1 2 3 3 4 1 2 3 4>;
 +	};
 +};
 +
@@ -1187,7 +1140,7 @@ index 000000000..eb84b8392
 +/ {
 +	wcd937x: audio-codec-0 {
 +		compatible = "qcom,wcd937x-codec";
-+		status = "okay";
++		status = "disabled";
 +		qcom,split-codec;
 +
 +		reset-gpios = <&tlmm 92 GPIO_ACTIVE_LOW>;
@@ -1215,17 +1168,13 @@ index 000000000..eb84b8392
 +
 +sound: sound {
 +	compatible = "fairphone,fp5-sndcard";
-+	status = "okay";
++	status = "disabled";
 +	model = "Xiaomi-Redmi10C";
 +
-+	/* Mic capture path: AMIC1 on MIC BIAS1 -> codec ADC1 -> TX macro.
-+	 * sm6115 tx_macro (ver_10) exposes SoundWire mics as TX SWR_INPUT0-11
-+	 * (vendor names them TX SWR_MIC0-11; AMIC1/ADC1 = slot 0).
-+	 * Additional mics (AMIC2-4/DMIC) can be enabled later. */
-+	audio-routing = "AMIC1", "MIC BIAS1",
-+			"TX SWR_INPUT0", "ADC1_OUTPUT",
-+			"IN3_AUX", "AUX_OUT",
-+			"IN1_HPHL", "HPHL_OUT";
++	/* Vendor speaker path: codec RX2/AUX -> aw87xxx PA -> speaker */
++	audio-routing = "IN1_HPHL", "HPHL_OUT",
++			"IN2_HPHR", "HPHR_OUT",
++			"IN3_AUX", "AUX_OUT";
 +
 +	mm1-dai-link {
 +		link-name = "MultiMedia1";
@@ -1235,52 +1184,16 @@ index 000000000..eb84b8392
 +		};
 +	};
 +
-+	wcd-capture-dai-link {
-+		link-name = "WCD Capture";
-+
-+		codec {
-+			/* TX_CODEC_DMA_TX_3 -> TX macro AIF1_PB -> SWR -> WCD937x TX */
-+			sound-dai = <&wcd937x 1>, <&swr1 0>, <&lpass_tx_macro 0>;
-+		};
-+
-+		cpu {
-+			sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
-+		};
-+
-+		platform {
-+			sound-dai = <&q6routing>;
-+		};
-+	};
-+
 +	wcd-playback-dai-link {
 +		link-name = "WCD Playback";
 +
 +		codec {
-+			/* RX_CODEC_DMA_RX_1 -> RX macro AIF2_PB -> SWR -> WCD937x RX -> AUX_OUT */
++			/* RX_CODEC_DMA_RX_1 feeds the RX macro AIF2 (vendor: AIF2_PB) */
 +			sound-dai = <&wcd937x 0>, <&swr0 0>, <&lpass_rx_macro 1>;
 +		};
 +
 +		cpu {
 +			sound-dai = <&q6afedai RX_CODEC_DMA_RX_1>;
-+		};
-+
-+		platform {
-+			sound-dai = <&q6routing>;
-+		};
-+	};
-+
-+	/* Earpiece (handset): RX_CODEC_DMA_RX_0 -> RX macro AIF1_PB ->
-+	 * INT0 -> HPHL_OUT -> SWR -> WCD937x RX1 -> RDAC3 -> EAR.
-+	 * Shares codec RX1/IN1_HPHL channel with headphone-left, like vendor. */
-+	wcd-earpiece-dai-link {
-+		link-name = "WCD Earpiece";
-+
-+		codec {
-+			sound-dai = <&wcd937x 0>, <&swr0 0>, <&lpass_rx_macro 0>;
-+		};
-+
-+		cpu {
-+			sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
 +		};
 +
 +		platform {
@@ -1704,10 +1617,10 @@ index 000000000..722422ee8
 +};
 diff --git a/arch/arm64/boot/dts/qcom/sm6225.dtsi b/arch/arm64/boot/dts/qcom/sm6225.dtsi
 new file mode 100644
-index 000000000..ec54691ec
+index 000000000..f773a2ef7
 --- /dev/null
 +++ b/arch/arm64/boot/dts/qcom/sm6225.dtsi
-@@ -0,0 +1,2554 @@
+@@ -0,0 +1,2509 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2021, Martin Botka <martin.botka@somainline.org>
@@ -2483,32 +2396,6 @@ index 000000000..ec54691ec
 +				input-enable;
 +			};
 +
-+			fp_irq_default: fp-irq-default-state {
-+				pins = "gpio83";
-+				function = "gpio";
-+				drive-strength = <2>;
-+				bias-pull-up;
-+				input-enable;
-+			};
-+
-+			/* Silead AVDD switch (gpio100) — driver raises it on power-on */
-+			fp_avdd_default: fp-avdd-default-state {
-+				pins = "gpio100";
-+				function = "gpio";
-+				drive-strength = <2>;
-+				bias-disable;
-+				output-low;
-+			};
-+
-+			/* Silead reset (gpio104) — idle released (high) */
-+			fp_rst_default: fp-rst-default-state {
-+				pins = "gpio104";
-+				function = "gpio";
-+				drive-strength = <2>;
-+				bias-disable;
-+				output-high;
-+			};
-+
 +			/* Camera CCI I2C (Android rain: qup? no — dedicated CCI pads) */
 +			cci0_default: cci0-default-state {
 +				pins = "gpio22", "gpio23";
@@ -3202,25 +3089,6 @@ index 000000000..ec54691ec
 +				clocks = <&gcc GCC_QUPV3_WRAP0_S3_CLK>;
 +				clock-names = "se";
 +				interrupts = <GIC_SPI 330 IRQ_TYPE_LEVEL_HIGH>;
-+				status = "disabled";
-+			};
-+
-+			/*
-+			 * SE5 — the fingerprint slot. The stock TEE drives it over
-+			 * qsee_spi (dev_id 5), so the AP never sees an SPI node in
-+			 * Android; see docs/FINGERPRINT.md. FIFO mode (no dmas).
-+			 * No pinctrl: gpio14-17 are LPASS-island pins, reserved in
-+			 * pinctrl-khaje.c (AP TLMM access resets the SoC) — the
-+			 * secure side has to have muxed them to QUP5 already.
-+			 */
-+			spi5: spi@4a94000 {
-+				compatible = "qcom,geni-spi";
-+				reg = <0x04a94000 0x4000>;
-+				clock-names = "se";
-+				clocks = <&gcc GCC_QUPV3_WRAP0_S5_CLK>;
-+				interrupts = <GIC_SPI 332 IRQ_TYPE_LEVEL_HIGH>;
-+				#address-cells = <1>;
-+				#size-cells = <0>;
 +				status = "disabled";
 +			};
 +		};
@@ -5235,113 +5103,10 @@ index eebbc6de2..d42fcbc04 100644
  
  	ret = qcom_cc_really_probe(&pdev->dev, &gpucc_sm6375_desc, regmap);
 diff --git a/drivers/firmware/qcom/qcom_scm.c b/drivers/firmware/qcom/qcom_scm.c
-index 3eaa4c9cc..d88a78964 100644
+index 3eaa4c9cc..a9a9aa89a 100644
 --- a/drivers/firmware/qcom/qcom_scm.c
 +++ b/drivers/firmware/qcom/qcom_scm.c
-@@ -119,6 +119,15 @@ enum qcom_scm_qseecom_tz_cmd_app {
- 	QSEECOM_TZ_CMD_APP_LOOKUP		= 3,
- };
- 
-+/*
-+ * APP_MGR commands (owner QSEE_OS, service APP_MGR).  APP_START is the
-+ * "load a TA image" call: args are (mdt_len, img_len, image_phys).
-+ */
-+enum qcom_scm_qseecom_tz_cmd_app_mgr {
-+	QSEECOM_TZ_CMD_APP_START		= 1,
-+	QSEECOM_TZ_CMD_APP_SHUTDOWN		= 2,
-+};
-+
- enum qcom_scm_qseecom_tz_cmd_info {
- 	QSEECOM_TZ_CMD_INFO_VERSION		= 3,
- };
-@@ -2295,6 +2304,86 @@ int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
- }
- EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_send);
- 
-+/**
-+ * qcom_scm_qseecom_app_load() - Load a QSEE app image into the secure world.
-+ * @img:      TA image (TZ memory), laid out at the ELF segment offsets.
-+ * @img_len:  Size of the image.
-+ *
-+ * Issues APP_START with the image's physical address.  On success the app
-+ * becomes available to qcom_scm_qseecom_app_get_id().
-+ *
-+ * Return: Zero on success, nonzero on failure.
-+ */
-+int qcom_scm_qseecom_app_load(void *img, size_t img_len, u32 *app_id)
-+{
-+	struct qcom_scm_qseecom_resp res = {};
-+	struct qcom_scm_desc desc = {};
-+	phys_addr_t img_phys;
-+	int status;
-+
-+	img_phys = qcom_tzmem_to_phys(img);
-+
-+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
-+	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
-+	desc.cmd = QSEECOM_TZ_CMD_APP_START;
-+	desc.arginfo = QCOM_SCM_ARGS(3, QCOM_SCM_VAL, QCOM_SCM_VAL,
-+				     QCOM_SCM_VAL);
-+	desc.args[0] = 0;	/* mdt_len: the vendor loader passes 0 */
-+	desc.args[1] = img_len;
-+	desc.args[2] = img_phys;
-+
-+	status = qcom_scm_qseecom_call(&desc, &res);
-+
-+	pr_info("qseecom: APP_START img_len=%zu phys=%pa status=%d result=0x%llx resp_type=0x%llx data=0x%llx\n",
-+		img_len, &img_phys, status, res.result, res.resp_type, res.data);
-+
-+	if (status)
-+		return status;
-+
-+	if (res.result != QSEECOM_RESULT_SUCCESS)
-+		return -EIO;
-+
-+	if (res.resp_type != QSEECOM_SCM_RES_APP_ID)
-+		return -EINVAL;
-+
-+	*app_id = res.data;
-+	return 0;
-+}
-+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_load);
-+
-+/**
-+ * qcom_scm_qseecom_app_shutdown() - Unload a QSEE app from the secure world.
-+ * @app_id: The ID of the app to shut down.
-+ *
-+ * Issues APP_SHUTDOWN so a stale or half-configured app instance does not
-+ * keep receiving commands meant for a fresh session.
-+ *
-+ * Return: Zero on success, nonzero on failure.
-+ */
-+int qcom_scm_qseecom_app_shutdown(u32 app_id)
-+{
-+	struct qcom_scm_qseecom_resp res = {};
-+	struct qcom_scm_desc desc = {};
-+	int status;
-+
-+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
-+	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
-+	desc.cmd = QSEECOM_TZ_CMD_APP_SHUTDOWN;
-+	desc.arginfo = QCOM_SCM_ARGS(1, QCOM_SCM_VAL);
-+	desc.args[0] = app_id;
-+
-+	status = qcom_scm_qseecom_call(&desc, &res);
-+
-+	if (status)
-+		return status;
-+
-+	if (res.result != QSEECOM_RESULT_SUCCESS)
-+		return -EIO;
-+
-+	return 0;
-+}
-+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_shutdown);
-+
- /*
-  * We do not yet support re-entrant calls via the qseecom interface. To prevent
-  + any potential issues with this, only allow validated machines for now.
-@@ -2335,6 +2424,7 @@ static const struct of_device_id qcom_scm_qseecom_allowlist[] __maybe_unused = {
+@@ -2335,6 +2335,7 @@ static const struct of_device_id qcom_scm_qseecom_allowlist[] __maybe_unused = {
  	{ .compatible = "qcom,x1e80100-crd" },
  	{ .compatible = "qcom,x1e80100-qcp" },
  	{ .compatible = "qcom,x1p42100-crd" },
@@ -5850,22 +5615,24 @@ diff --git a/drivers/input/touchscreen/Kconfig b/drivers/input/touchscreen/Kconf
 index 9b9ae8ac3..1ad64ec53 100644
 --- a/drivers/input/touchscreen/Kconfig
 +++ b/drivers/input/touchscreen/Kconfig
-@@ -1414,4 +1414,6 @@ config TOUCHSCREEN_HIMAX_HX83112B
+@@ -1414,4 +1414,7 @@ config TOUCHSCREEN_HIMAX_HX83112B
  	  To compile this driver as a module, choose M here: the
  	  module will be called himax_hx83112b.
  
 +
 +source "drivers/input/touchscreen/fts_spi/Kconfig"
++source "drivers/input/touchscreen/nt36xxx_spi/Kconfig"
  endif
 diff --git a/drivers/input/touchscreen/Makefile b/drivers/input/touchscreen/Makefile
 index bfd9de833..2b4f4967b 100644
 --- a/drivers/input/touchscreen/Makefile
 +++ b/drivers/input/touchscreen/Makefile
-@@ -119,3 +119,4 @@ obj-$(CONFIG_TOUCHSCREEN_IQS5XX)	+= iqs5xx.o
+@@ -119,3 +119,5 @@ obj-$(CONFIG_TOUCHSCREEN_IQS5XX)	+= iqs5xx.o
  obj-$(CONFIG_TOUCHSCREEN_IQS7211)	+= iqs7211.o
  obj-$(CONFIG_TOUCHSCREEN_ZINITIX)	+= zinitix.o
  obj-$(CONFIG_TOUCHSCREEN_HIMAX_HX83112B)	+= himax_hx83112b.o
 +obj-$(CONFIG_TOUCHSCREEN_FTS_SPI)	+= fts_spi/
++obj-$(CONFIG_TOUCHSCREEN_NOVATEK_NT36XXX_SPI)	+= nt36xxx_spi/
 diff --git a/drivers/input/touchscreen/fts_spi/Kconfig b/drivers/input/touchscreen/fts_spi/Kconfig
 new file mode 100644
 index 000000000..deca0a31e
@@ -11993,6 +11760,1019 @@ index e1cd898bc..8fa972b8d 100644
  };
  
  static const char * const cnoc_intf_clocks[] = {
+diff --git a/drivers/input/touchscreen/nt36xxx_spi/Kconfig b/drivers/input/touchscreen/nt36xxx_spi/Kconfig
+new file mode 100644
+index 000000000..6ec01b73c
+--- /dev/null
++++ b/drivers/input/touchscreen/nt36xxx_spi/Kconfig
+@@ -0,0 +1,16 @@
++config TOUCHSCREEN_NOVATEK_NT36XXX_SPI
++	tristate "Novatek NT36xxx host-download SPI touchscreen (NT36525B)"
++	depends on SPI
++	depends on DRM || !DRM
++	help
++	  Say Y here to support Novatek NT36xxx touch controllers that are
++	  wired to SPI and have no flash, such as the NT36525B found behind
++	  the BOE panel of the Redmi 10C (fog/rain).
++
++	  The firmware (default novatek_ts_fw.bin) is written to the chip
++	  after every panel reset.  If the device tree node has a "panel"
++	  property, the driver follows that panel and reloads the firmware
++	  each time the panel is prepared.
++
++	  To compile this driver as a module, choose M here: the module will
++	  be called nt36xxx_spi.
+diff --git a/drivers/input/touchscreen/nt36xxx_spi/Makefile b/drivers/input/touchscreen/nt36xxx_spi/Makefile
+new file mode 100644
+index 000000000..6994f7278
+--- /dev/null
++++ b/drivers/input/touchscreen/nt36xxx_spi/Makefile
+@@ -0,0 +1,2 @@
++# Novatek NT36xxx host-download SPI touchscreen
++obj-$(CONFIG_TOUCHSCREEN_NOVATEK_NT36XXX_SPI) += nt36xxx_spi.o
+diff --git a/drivers/input/touchscreen/nt36xxx_spi/nt36xxx_spi.c b/drivers/input/touchscreen/nt36xxx_spi/nt36xxx_spi.c
+new file mode 100644
+index 000000000..5e13e2ee0
+--- /dev/null
++++ b/drivers/input/touchscreen/nt36xxx_spi/nt36xxx_spi.c
+@@ -0,0 +1,977 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Novatek NT36xxx "host download" SPI touchscreen driver
++ * (tested design target: NT36525B behind a BOE panel, Redmi 10C "fog"/"rain")
++ *
++ * The touch controller has no flash: its firmware must be written into the
++ * chip's SRAM over SPI after every reset of the display/touch IC (i.e. after
++ * every panel power-up).  This driver therefore:
++ *
++ *   - identifies the chip at probe time,
++ *   - follows the panel (drm_panel_follower) and downloads the firmware each
++ *     time the panel has been prepared (or once, a few seconds after probe,
++ *     when the DT node has no "panel" property),
++ *   - reads touch reports from the event buffer on every interrupt.
++ *
++ * Derived from the Novatek / Xiaomi downstream "NVT-ts" SPI driver:
++ *   Copyright (C) 2010 - 2018 Novatek, Inc.
++ *   Copyright (C) 2021 XiaoMi, Inc.
++ * Rewritten and trimmed for mainline (spi_driver, gpiod, panel follower,
++ * input MT).  Production test, /proc interfaces, gestures, ESD polling and
++ * the Xiaomi touch-feature hooks of the downstream driver are intentionally
++ * not ported.
++ */
++
++#include <linux/delay.h>
++#include <linux/firmware.h>
++#include <linux/gpio/consumer.h>
++#include <linux/input.h>
++#include <linux/input/mt.h>
++#include <linux/input/touchscreen.h>
++#include <linux/interrupt.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/property.h>
++#include <linux/slab.h>
++#include <linux/spi/spi.h>
++#include <linux/spinlock.h>
++#include <linux/sizes.h>
++#include <linux/unaligned.h>
++#include <linux/workqueue.h>
++
++#include <drm/drm_panel.h>
++
++#define NVT_DRV_NAME		"nt36xxx-spi"
++#define NVT_DEFAULT_FW_NAME	"novatek_ts_fw.bin"
++
++/* SPI framing */
++#define NVT_SPI_WRITE_MASK(a)	((a) | 0x80)
++#define NVT_SPI_READ_MASK(a)	((a) & 0x7F)
++#define NVT_DUMMY_BYTES		1
++#define NVT_TRANSFER_LEN	(63 * 1024)
++#define NVT_XBUF_SIZE		(NVT_TRANSFER_LEN + 16)
++#define NVT_RBUF_SIZE		256
++#define NVT_SPI_RETRIES		5
++
++/* Touch report */
++#define NVT_MAX_FINGERS		10
++#define NVT_POINT_DATA_LEN	65
++#define NVT_DEFAULT_MAX_X	719	/* 720x1650 panel, overridden by DT */
++#define NVT_DEFAULT_MAX_Y	1649
++
++/* Chip registers */
++#define NVT_ENG_RST_ADDR	0x7FFF80
++#define NVT_CHIP_ID_PAGE	0x1F600
++#define NVT_CHIP_ID_REG		0x4E
++#define NVT_CHIP_ID_LEN		6
++
++/* Event buffer offsets */
++#define EVENT_MAP_HOST_CMD		0x50
++#define EVENT_MAP_RESET_COMPLETE	0x60
++#define EVENT_MAP_FWINFO		0x78
++#define EVENT_MAP_PROJECTID		0x9A
++
++#define RESET_STATE_INIT	0xA0
++#define RESET_STATE_MAX		0xAF
++
++/* Firmware image layout */
++#define NVT_FW_ILM_DLM_NUM	2
++#define NVT_FW_MAX_INFO_SECS	32
++#define NVT_FW_HDR_MIN		0x30
++
++/* Firmware (re)load policy */
++#define NVT_FW_DOWNLOAD_RETRIES	3
++#define NVT_FW_MAX_ATTEMPTS	5
++#define NVT_FW_RETRY_MS		2000
++#define NVT_FW_AFTER_PANEL_MS	100
++#define NVT_FW_NO_PANEL_MS	5000
++#define NVT_WDT_RECOVERY_CNT	10
++
++struct nvt_mem_map {
++	u32 event_buf_addr;
++	u32 boot_rdy_addr;
++	u32 ilm_des_addr;
++	u32 ilm_length_addr;
++	u32 dlm_des_addr;
++	u32 dlm_length_addr;
++	u32 g_ilm_checksum_addr;
++	u32 g_dlm_checksum_addr;
++	u32 bld_crc_en_addr;
++	u32 bld_ilm_dlm_crc_addr;
++};
++
++/*
++ * Memory map used by the NT36672A-family silicon with hardware CRC.  The
++ * NT36525B ID read on a Redmi 10C (0B xx xx 25 65 03) is mapped to it by the
++ * downstream driver too.
++ */
++static const struct nvt_mem_map nvt_map = {
++	.event_buf_addr		= 0x21C00,
++	.boot_rdy_addr		= 0x3F10D,
++	.ilm_des_addr		= 0x3F128,
++	.ilm_length_addr	= 0x3F118,
++	.dlm_des_addr		= 0x3F12C,
++	.dlm_length_addr	= 0x3F130,
++	.g_ilm_checksum_addr	= 0x3F100,
++	.g_dlm_checksum_addr	= 0x3F104,
++	.bld_crc_en_addr	= 0x3F30E,
++	.bld_ilm_dlm_crc_addr	= 0x3F133,
++};
++
++struct nvt_chip_id {
++	u8 id[NVT_CHIP_ID_LEN];
++	u8 mask[NVT_CHIP_ID_LEN];
++	const char *name;
++};
++
++/*
++ * Only chips that have actually been seen are listed.  To add another one,
++ * copy its row from the downstream trim_id_table (only rows that use the
++ * NT36672A memory map are supported by this driver).
++ */
++static const struct nvt_chip_id nvt_chips[] = {
++	{
++		.id   = { 0x0B, 0xFF, 0xFF, 0x25, 0x65, 0x03 },
++		.mask = { 1, 0, 0, 1, 1, 1 },
++		.name = "NT36525B",
++	},
++};
++
++struct nvt_bin_map {
++	u32 bin_addr;
++	u32 sram_addr;
++	u32 size;
++	u32 crc;
++};
++
++struct nvt_ts {
++	struct spi_device *spi;
++	struct input_dev *input;
++	struct gpio_desc *reset;
++	struct drm_panel_follower panel_follower;
++	struct delayed_work fw_work;
++
++	const char *fw_name;
++	u32 swrst_n8_addr;
++	u32 spi_rd_fast_addr;
++
++	const char *chip_name;
++	u8 fw_ver;
++	u16 pid;
++
++	/* Serialises all SPI traffic, firmware download and report reading. */
++	struct mutex lock;
++	u8 *xbuf;
++	u8 *rbuf;
++
++	struct nvt_bin_map *bin_map;
++	unsigned int partitions;
++
++	spinlock_t irq_lock;
++	bool irq_enabled;
++
++	bool active;		/* firmware running, reports valid (lock) */
++	bool panel_on;		/* panel prepared, or no panel to follow */
++	int fw_attempts;
++	unsigned int wdt_cnt;
++};
++
++/* ---------------------------------------------------------------- SPI I/O */
++
++static int nvt_spi_write_xbuf(struct nvt_ts *ts, size_t len)
++{
++	struct spi_transfer t = {
++		.tx_buf = ts->xbuf,
++		.len = len,
++	};
++	int i, ret = -EIO;
++
++	for (i = 0; i < NVT_SPI_RETRIES; i++) {
++		ret = spi_sync_transfer(ts->spi, &t, 1);
++		if (!ret)
++			return 0;
++		usleep_range(1000, 2000);
++	}
++
++	dev_err(&ts->spi->dev, "SPI write failed: %d\n", ret);
++	return ret;
++}
++
++/* buf[0] = register (without the write bit), buf[1..len-1] = data */
++static int nvt_spi_write(struct nvt_ts *ts, const u8 *buf, size_t len)
++{
++	if (!len || len > NVT_XBUF_SIZE)
++		return -EINVAL;
++
++	memcpy(ts->xbuf, buf, len);
++	ts->xbuf[0] = NVT_SPI_WRITE_MASK(buf[0]);
++	return nvt_spi_write_xbuf(ts, len);
++}
++
++/*
++ * buf[0] = register address on entry; buf[1..len-1] receive the data.  The
++ * chip answers with one dummy cycle, so len + 1 bytes are clocked and the
++ * payload starts at rx[2].
++ */
++static int nvt_spi_read(struct nvt_ts *ts, u8 *buf, size_t len)
++{
++	struct spi_transfer t = {
++		.tx_buf = ts->xbuf,
++		.rx_buf = ts->rbuf,
++		.len = len + NVT_DUMMY_BYTES,
++	};
++	int i, ret = -EIO;
++
++	if (len < 2 || len + NVT_DUMMY_BYTES > NVT_RBUF_SIZE)
++		return -EINVAL;
++
++	memset(ts->xbuf, 0, t.len);
++	ts->xbuf[0] = NVT_SPI_READ_MASK(buf[0]);
++
++	for (i = 0; i < NVT_SPI_RETRIES; i++) {
++		ret = spi_sync_transfer(ts->spi, &t, 1);
++		if (!ret) {
++			memcpy(buf + 1, ts->rbuf + 2, len - 1);
++			return 0;
++		}
++		usleep_range(1000, 2000);
++	}
++
++	dev_err(&ts->spi->dev, "SPI read failed: %d\n", ret);
++	return ret;
++}
++
++static int nvt_set_page(struct nvt_ts *ts, u32 addr)
++{
++	u8 buf[3];
++
++	buf[0] = 0xFF;			/* set index/page command */
++	buf[1] = (addr >> 15) & 0xFF;
++	buf[2] = (addr >> 7) & 0xFF;
++	return nvt_spi_write(ts, buf, sizeof(buf));
++}
++
++static int nvt_write_addr(struct nvt_ts *ts, u32 addr, u8 data)
++{
++	u8 buf[2];
++	int ret;
++
++	ret = nvt_set_page(ts, addr);
++	if (ret)
++		return ret;
++
++	buf[0] = addr & 0x7F;
++	buf[1] = data;
++	return nvt_spi_write(ts, buf, sizeof(buf));
++}
++
++/* ------------------------------------------------------------ chip control */
++
++static int nvt_eng_reset(struct nvt_ts *ts)
++{
++	int ret = nvt_write_addr(ts, NVT_ENG_RST_ADDR, 0x5A);
++
++	mdelay(1);	/* tMCU_Idle2TP_REX_Hi after TP_RST */
++	return ret;
++}
++
++static int nvt_bootloader_reset(struct nvt_ts *ts)
++{
++	int ret;
++
++	ret = nvt_write_addr(ts, ts->swrst_n8_addr, 0x69);
++	if (ret)
++		return ret;
++
++	mdelay(5);	/* tBRST2FR after bootloader reset */
++
++	if (ts->spi_rd_fast_addr)	/* disable SPI_RD_FAST */
++		ret = nvt_write_addr(ts, ts->spi_rd_fast_addr, 0x00);
++
++	return ret;
++}
++
++static int nvt_identify(struct nvt_ts *ts)
++{
++	u8 buf[NVT_CHIP_ID_LEN + 1];
++	int retry, i, j;
++
++	for (retry = 5; retry > 0; retry--) {
++		nvt_bootloader_reset(ts);
++		nvt_set_page(ts, NVT_CHIP_ID_PAGE);
++
++		memset(buf, 0, sizeof(buf));
++		buf[0] = NVT_CHIP_ID_REG;
++		if (!nvt_spi_read(ts, buf, sizeof(buf))) {
++			for (i = 0; i < ARRAY_SIZE(nvt_chips); i++) {
++				for (j = 0; j < NVT_CHIP_ID_LEN; j++) {
++					if (nvt_chips[i].mask[j] &&
++					    buf[j + 1] != nvt_chips[i].id[j])
++						break;
++				}
++				if (j == NVT_CHIP_ID_LEN) {
++					ts->chip_name = nvt_chips[i].name;
++					return 0;
++				}
++			}
++		}
++		msleep(10);
++	}
++
++	dev_err(&ts->spi->dev, "unsupported or missing chip, ID bytes: %*ph\n",
++		NVT_CHIP_ID_LEN, buf + 1);
++	return -ENODEV;
++}
++
++static int nvt_read_pid(struct nvt_ts *ts)
++{
++	u8 buf[3] = { EVENT_MAP_PROJECTID, 0, 0 };
++	int ret;
++
++	ret = nvt_set_page(ts, nvt_map.event_buf_addr | EVENT_MAP_PROJECTID);
++	if (!ret)
++		ret = nvt_spi_read(ts, buf, sizeof(buf));
++	if (!ret)
++		ts->pid = (buf[2] << 8) | buf[1];
++
++	/* Leave the register page on the event buffer for IRQ reads. */
++	nvt_set_page(ts, nvt_map.event_buf_addr);
++	return ret;
++}
++
++static int nvt_get_fw_info(struct nvt_ts *ts)
++{
++	u8 buf[17];
++	int retry, ret = -EIO;
++
++	for (retry = 0; retry < 4; retry++) {
++		memset(buf, 0, sizeof(buf));
++		buf[0] = EVENT_MAP_FWINFO;
++
++		ret = nvt_set_page(ts, nvt_map.event_buf_addr | EVENT_MAP_FWINFO);
++		if (ret)
++			continue;
++		ret = nvt_spi_read(ts, buf, sizeof(buf));
++		if (ret)
++			continue;
++
++		if (buf[1] + buf[2] == 0xFF) {	/* fw_ver + ~fw_ver */
++			ts->fw_ver = buf[1];
++			ret = 0;
++			break;
++		}
++		ret = -EIO;
++	}
++
++	nvt_read_pid(ts);	/* also restores the event buffer page */
++
++	if (ret)
++		dev_warn(&ts->spi->dev, "firmware info is broken\n");
++	return ret;
++}
++
++static int nvt_check_fw_reset_state(struct nvt_ts *ts, u8 state)
++{
++	u8 buf[6];
++	int retry, ret;
++
++	ret = nvt_set_page(ts, nvt_map.event_buf_addr | EVENT_MAP_RESET_COMPLETE);
++	if (ret)
++		return ret;
++
++	for (retry = 0; retry <= 10; retry++) {
++		memset(buf, 0, sizeof(buf));
++		buf[0] = EVENT_MAP_RESET_COMPLETE;
++		ret = nvt_spi_read(ts, buf, sizeof(buf));
++		if (!ret && buf[1] >= state && buf[1] <= RESET_STATE_MAX)
++			return 0;
++		usleep_range(10000, 11000);
++	}
++
++	dev_err(&ts->spi->dev, "firmware did not reach reset state 0x%02X (0x%02X)\n",
++		state, buf[1]);
++	return -ETIMEDOUT;
++}
++
++/* --------------------------------------------------------- firmware load */
++
++static int nvt_fw_find_write_size(const struct firmware *fw, size_t *need)
++{
++	size_t i;
++
++	/* The image ends with a 3 byte "NVT" or "MOD" flag at a 4 KiB boundary. */
++	for (i = fw->size / SZ_4K; i > 0; i--) {
++		const u8 *end = fw->data + i * SZ_4K - 3;
++
++		if (!memcmp(end, "NVT", 3) || !memcmp(end, "MOD", 3)) {
++			*need = i * SZ_4K;
++			return 0;
++		}
++	}
++	return -EINVAL;
++}
++
++static int nvt_fw_parse_header(struct nvt_ts *ts, const struct firmware *fw)
++{
++	const u8 *d = fw->data;
++	size_t sz = fw->size;
++	unsigned int info_secs = 0, ovly_secs, parts, i;
++	struct nvt_bin_map *map;
++	u32 end, pos;
++
++	if (sz < NVT_FW_HDR_MIN)
++		return -EINVAL;
++
++	/* The first word is the header size; 16 byte info records start at 0x30. */
++	end = get_unaligned_le32(d);
++	if (end > sz)
++		return -EINVAL;
++	for (pos = NVT_FW_HDR_MIN; pos < end; pos += 0x10)
++		info_secs++;
++	if (info_secs > NVT_FW_MAX_INFO_SECS)
++		return -EINVAL;
++
++	ovly_secs = (d[0x28] & 0x10) ? (d[0x28] & 0x0F) : 0;
++	parts = NVT_FW_ILM_DLM_NUM + ovly_secs + info_secs;
++
++	map = kcalloc(parts, sizeof(*map), GFP_KERNEL);
++	if (!map)
++		return -ENOMEM;
++
++	for (i = 0; i < parts; i++) {
++		struct nvt_bin_map *m = &map[i];
++
++		if (i < NVT_FW_ILM_DLM_NUM) {
++			m->bin_addr  = get_unaligned_le32(d + i * 12);
++			m->sram_addr = get_unaligned_le32(d + 4 + i * 12);
++			m->size      = get_unaligned_le32(d + 8 + i * 12);
++			m->crc       = get_unaligned_le32(d + 0x18 + i * 4);
++		} else {
++			if (i < NVT_FW_ILM_DLM_NUM + info_secs)
++				pos = NVT_FW_HDR_MIN + 0x10 * (i - NVT_FW_ILM_DLM_NUM);
++			else	/* overlay records follow the DLM image */
++				pos = map[1].bin_addr +
++				      0x10 * (i - NVT_FW_ILM_DLM_NUM - info_secs);
++
++			if (pos > sz || sz - pos < 0x10)
++				goto bad;
++
++			m->sram_addr = get_unaligned_le32(d + pos);
++			m->size      = get_unaligned_le32(d + pos + 4);
++			m->bin_addr  = get_unaligned_le32(d + pos + 8);
++			m->crc       = get_unaligned_le32(d + pos + 12);
++		}
++
++		/* The writer sends size + 1 bytes (see nvt_write_firmware()). */
++		if (m->size >= sz || m->bin_addr > sz - m->size - 1) {
++			if (m->size)
++				goto bad;
++		}
++	}
++
++	dev_dbg(&ts->spi->dev, "firmware: %u partitions (%u info, %u overlay)\n",
++		parts, info_secs, ovly_secs);
++
++	ts->bin_map = map;
++	ts->partitions = parts;
++	return 0;
++
++bad:
++	kfree(map);
++	return -EINVAL;
++}
++
++static int nvt_write_sram(struct nvt_ts *ts, const u8 *fwdata,
++			  u32 sram_addr, u32 size, u32 bin_addr)
++{
++	int ret;
++
++	while (size) {
++		u32 len = min_t(u32, size, NVT_TRANSFER_LEN);
++
++		ret = nvt_set_page(ts, sram_addr);
++		if (ret)
++			return ret;
++
++		ts->xbuf[0] = NVT_SPI_WRITE_MASK(sram_addr & 0x7F);
++		memcpy(ts->xbuf + 1, fwdata + bin_addr, len);
++		ret = nvt_spi_write_xbuf(ts, len + 1);
++		if (ret)
++			return ret;
++
++		sram_addr += len;
++		bin_addr += len;
++		size -= len;
++	}
++	return 0;
++}
++
++static int nvt_write_firmware(struct nvt_ts *ts, const struct firmware *fw)
++{
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < ts->partitions; i++) {
++		const struct nvt_bin_map *m = &ts->bin_map[i];
++
++		if (!m->size)
++			continue;
++
++		/* The downstream driver writes one byte more than "size". */
++		ret = nvt_write_sram(ts, fw->data, m->sram_addr, m->size + 1,
++				     m->bin_addr);
++		if (ret) {
++			dev_err(&ts->spi->dev, "SRAM write of partition %u failed\n", i);
++			return ret;
++		}
++	}
++	return 0;
++}
++
++static void nvt_set_bld_crc_bank(struct nvt_ts *ts, u32 des_addr, u32 sram_addr,
++				 u32 len_addr, u32 size, u32 g_crc_addr, u32 crc)
++{
++	u8 b[5];
++
++	nvt_set_page(ts, des_addr);
++
++	b[0] = des_addr & 0x7F;
++	b[1] = sram_addr & 0xFF;
++	b[2] = (sram_addr >> 8) & 0xFF;
++	b[3] = (sram_addr >> 16) & 0xFF;
++	nvt_spi_write(ts, b, 4);
++
++	b[0] = len_addr & 0x7F;
++	b[1] = size & 0xFF;
++	b[2] = (size >> 8) & 0xFF;
++	nvt_spi_write(ts, b, 3);
++
++	b[0] = g_crc_addr & 0x7F;
++	b[1] = crc & 0xFF;
++	b[2] = (crc >> 8) & 0xFF;
++	b[3] = (crc >> 16) & 0xFF;
++	b[4] = (crc >> 24) & 0xFF;
++	nvt_spi_write(ts, b, 5);
++}
++
++static void nvt_start_firmware(struct nvt_ts *ts)
++{
++	u8 buf[2];
++
++	nvt_set_bld_crc_bank(ts, nvt_map.ilm_des_addr, ts->bin_map[0].sram_addr,
++			     nvt_map.ilm_length_addr, ts->bin_map[0].size,
++			     nvt_map.g_ilm_checksum_addr, ts->bin_map[0].crc);
++	nvt_set_bld_crc_bank(ts, nvt_map.dlm_des_addr, ts->bin_map[1].sram_addr,
++			     nvt_map.dlm_length_addr, ts->bin_map[1].size,
++			     nvt_map.g_dlm_checksum_addr, ts->bin_map[1].crc);
++
++	/* enable the bootloader CRC check */
++	nvt_set_page(ts, nvt_map.bld_crc_en_addr);
++	buf[0] = nvt_map.bld_crc_en_addr & 0x7F;
++	buf[1] = 0xFF;
++	nvt_spi_read(ts, buf, 2);
++	buf[0] = nvt_map.bld_crc_en_addr & 0x7F;
++	buf[1] |= 0x80;
++	nvt_spi_write(ts, buf, 2);
++
++	/* clear the reset status and enable the firmware CRC check */
++	nvt_set_page(ts, nvt_map.event_buf_addr);
++	buf[0] = EVENT_MAP_RESET_COMPLETE & 0x7F;
++	buf[1] = 0x00;
++	nvt_spi_write(ts, buf, 2);
++	buf[0] = EVENT_MAP_HOST_CMD & 0x7F;
++	buf[1] = 0xAE;
++	nvt_spi_write(ts, buf, 2);
++
++	/* BOOT_RDY: let the bootloader jump into the downloaded image */
++	nvt_write_addr(ts, nvt_map.boot_rdy_addr, 1);
++	mdelay(5);
++}
++
++static int nvt_download_firmware(struct nvt_ts *ts, const struct firmware *fw)
++{
++	int retry, ret = -EIO;
++
++	for (retry = 0; retry < NVT_FW_DOWNLOAD_RETRIES; retry++) {
++		ret = nvt_bootloader_reset(ts);
++		if (ret)
++			continue;
++
++		ret = nvt_write_firmware(ts, fw);
++		if (ret)
++			continue;
++
++		nvt_start_firmware(ts);
++
++		ret = nvt_check_fw_reset_state(ts, RESET_STATE_INIT);
++		if (!ret)
++			return 0;
++	}
++
++	return ret;
++}
++
++/* Called with ts->lock held. */
++static int nvt_update_firmware(struct nvt_ts *ts)
++{
++	const struct firmware *fw;
++	struct device *dev = &ts->spi->dev;
++	size_t need;
++	int ret;
++
++	ret = request_firmware(&fw, ts->fw_name, dev);
++	if (ret) {
++		dev_err(dev, "cannot load %s: %d\n", ts->fw_name, ret);
++		return ret;
++	}
++
++	ret = nvt_fw_find_write_size(fw, &need);
++	if (ret) {
++		dev_err(dev, "%s: end flag not found\n", ts->fw_name);
++		goto out;
++	}
++
++	if ((u8)(fw->data[need - SZ_4K] + fw->data[need - SZ_4K + 1]) != 0xFF) {
++		dev_err(dev, "%s: FW_VER + FW_VER_BAR is not 0xFF\n", ts->fw_name);
++		ret = -ENOEXEC;
++		goto out;
++	}
++
++	ret = nvt_fw_parse_header(ts, fw);
++	if (ret) {
++		dev_err(dev, "%s: bad firmware header\n", ts->fw_name);
++		goto out;
++	}
++
++	ret = nvt_download_firmware(ts, fw);
++	kfree(ts->bin_map);
++	ts->bin_map = NULL;
++	ts->partitions = 0;
++	if (ret) {
++		dev_err(dev, "firmware download failed: %d\n", ret);
++		goto out;
++	}
++
++	nvt_get_fw_info(ts);
++	dev_info(dev, "%s firmware running (fw_ver 0x%02X, PID 0x%04X)\n",
++		 ts->chip_name, ts->fw_ver, ts->pid);
++out:
++	release_firmware(fw);
++	return ret;
++}
++
++/* ------------------------------------------------------- IRQ and reports */
++
++static void nvt_irq_set(struct nvt_ts *ts, bool on)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&ts->irq_lock, flags);
++	if (on != ts->irq_enabled) {
++		ts->irq_enabled = on;
++		if (on)
++			enable_irq(ts->spi->irq);
++		else
++			disable_irq_nosync(ts->spi->irq);
++	}
++	spin_unlock_irqrestore(&ts->irq_lock, flags);
++}
++
++/* The touch MCU's watchdog fired: it reports 0xFD/0xFE forever. */
++static bool nvt_wdt_detected(struct nvt_ts *ts, const u8 *pd)
++{
++	int i;
++
++	for (i = 1; i < 7; i++) {
++		if (pd[i] != 0xFD && pd[i] != 0xFE) {
++			ts->wdt_cnt = 0;
++			return false;
++		}
++	}
++
++	if (++ts->wdt_cnt > NVT_WDT_RECOVERY_CNT) {
++		ts->wdt_cnt = 0;
++		return true;
++	}
++	return false;
++}
++
++static irqreturn_t nvt_irq_thread(int irq, void *data)
++{
++	struct nvt_ts *ts = data;
++	struct input_dev *input = ts->input;
++	u8 pd[NVT_POINT_DATA_LEN + 1] = { 0 };
++	int i;
++
++	mutex_lock(&ts->lock);
++
++	if (!READ_ONCE(ts->active))
++		goto out;
++
++	pd[0] = 0x00;	/* start of the event buffer page */
++	if (nvt_spi_read(ts, pd, sizeof(pd)))
++		goto out;
++
++	if (nvt_wdt_detected(ts, pd)) {
++		dev_warn(&ts->spi->dev, "touch MCU watchdog reset, reloading firmware\n");
++		WRITE_ONCE(ts->active, false);
++		nvt_irq_set(ts, false);
++		ts->fw_attempts = 0;
++		queue_delayed_work(system_long_wq, &ts->fw_work, 0);
++		goto out;
++	}
++
++	for (i = 0; i < NVT_MAX_FINGERS; i++) {
++		const u8 *p = &pd[1 + 6 * i];
++		unsigned int id = p[0] >> 3;
++		unsigned int status = p[0] & 0x07;
++		unsigned int x, y;
++
++		if (!id || id > NVT_MAX_FINGERS)
++			continue;
++		if (status != 0x01 && status != 0x02)	/* enter / moving */
++			continue;
++
++		x = (p[1] << 4) | (p[3] >> 4);
++		y = (p[2] << 4) | (p[3] & 0x0F);
++		if (x > input_abs_get_max(input, ABS_MT_POSITION_X) ||
++		    y > input_abs_get_max(input, ABS_MT_POSITION_Y))
++			continue;
++
++		input_mt_slot(input, id - 1);
++		input_mt_report_slot_state(input, MT_TOOL_FINGER, true);
++		input_report_abs(input, ABS_MT_POSITION_X, x);
++		input_report_abs(input, ABS_MT_POSITION_Y, y);
++	}
++
++	input_mt_sync_frame(input);
++	input_sync(input);
++out:
++	mutex_unlock(&ts->lock);
++	return IRQ_HANDLED;
++}
++
++/* ---------------------------------------------------- firmware work item */
++
++static void nvt_fw_work(struct work_struct *work)
++{
++	struct nvt_ts *ts = container_of(to_delayed_work(work), struct nvt_ts,
++					 fw_work);
++	int ret;
++
++	if (!READ_ONCE(ts->panel_on))
++		return;
++
++	mutex_lock(&ts->lock);
++
++	WRITE_ONCE(ts->active, false);
++	nvt_irq_set(ts, false);
++
++	ret = nvt_update_firmware(ts);
++	if (!ret && READ_ONCE(ts->panel_on)) {
++		ts->wdt_cnt = 0;
++		WRITE_ONCE(ts->active, true);
++		nvt_irq_set(ts, true);
++	}
++
++	mutex_unlock(&ts->lock);
++
++	if (ret && READ_ONCE(ts->panel_on)) {
++		if (++ts->fw_attempts < NVT_FW_MAX_ATTEMPTS)
++			queue_delayed_work(system_long_wq, &ts->fw_work,
++					   msecs_to_jiffies(NVT_FW_RETRY_MS));
++		else
++			dev_err(&ts->spi->dev, "giving up on the touch firmware\n");
++	}
++}
++
++/*
++ * Panel follower callbacks run inside the DRM commit path with the panel's
++ * follower lock held, so they only queue work and flip flags.
++ */
++static int nvt_panel_prepared(struct drm_panel_follower *follower)
++{
++	struct nvt_ts *ts = container_of(follower, struct nvt_ts, panel_follower);
++
++	WRITE_ONCE(ts->panel_on, true);
++	ts->fw_attempts = 0;
++	/* The display reset also reset the touch MCU: its SRAM is empty again. */
++	queue_delayed_work(system_long_wq, &ts->fw_work,
++			   msecs_to_jiffies(NVT_FW_AFTER_PANEL_MS));
++	return 0;
++}
++
++static int nvt_panel_unpreparing(struct drm_panel_follower *follower)
++{
++	struct nvt_ts *ts = container_of(follower, struct nvt_ts, panel_follower);
++
++	WRITE_ONCE(ts->panel_on, false);
++	WRITE_ONCE(ts->active, false);
++	cancel_delayed_work(&ts->fw_work);
++	nvt_irq_set(ts, false);
++	return 0;
++}
++
++static const struct drm_panel_follower_funcs nvt_panel_follower_funcs = {
++	.panel_prepared = nvt_panel_prepared,
++	.panel_unpreparing = nvt_panel_unpreparing,
++};
++
++/* ----------------------------------------------------------------- probe */
++
++static void nvt_stop(void *data)
++{
++	struct nvt_ts *ts = data;
++
++	WRITE_ONCE(ts->panel_on, false);
++	cancel_delayed_work_sync(&ts->fw_work);
++	nvt_irq_set(ts, false);
++}
++
++static int nvt_init_input(struct nvt_ts *ts)
++{
++	struct device *dev = &ts->spi->dev;
++	struct input_dev *input;
++	int ret;
++
++	input = devm_input_allocate_device(dev);
++	if (!input)
++		return -ENOMEM;
++
++	input->name = "Novatek NT36xxx SPI Touchscreen";
++	input->phys = "nt36xxx-spi/input0";
++	input->id.bustype = BUS_SPI;
++
++	input_set_abs_params(input, ABS_MT_POSITION_X, 0, NVT_DEFAULT_MAX_X, 0, 0);
++	input_set_abs_params(input, ABS_MT_POSITION_Y, 0, NVT_DEFAULT_MAX_Y, 0, 0);
++	touchscreen_parse_properties(input, true, NULL);
++
++	ret = input_mt_init_slots(input, NVT_MAX_FINGERS,
++				  INPUT_MT_DIRECT | INPUT_MT_DROP_UNUSED);
++	if (ret)
++		return ret;
++
++	ret = input_register_device(input);
++	if (ret)
++		return ret;
++
++	ts->input = input;
++	return 0;
++}
++
++static int nvt_probe(struct spi_device *spi)
++{
++	struct device *dev = &spi->dev;
++	struct nvt_ts *ts;
++	const char *fw_name;
++	int ret;
++
++	if (!spi->irq)
++		return dev_err_probe(dev, -EINVAL, "no interrupt in the DT node\n");
++
++	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
++	if (!ts)
++		return -ENOMEM;
++
++	ts->spi = spi;
++	ts->fw_name = NVT_DEFAULT_FW_NAME;
++	mutex_init(&ts->lock);
++	spin_lock_init(&ts->irq_lock);
++	INIT_DELAYED_WORK(&ts->fw_work, nvt_fw_work);
++
++	ts->xbuf = devm_kzalloc(dev, NVT_XBUF_SIZE, GFP_KERNEL);
++	ts->rbuf = devm_kzalloc(dev, NVT_RBUF_SIZE, GFP_KERNEL);
++	if (!ts->xbuf || !ts->rbuf)
++		return -ENOMEM;
++
++	ret = device_property_read_u32(dev, "novatek,swrst-n8-addr",
++				       &ts->swrst_n8_addr);
++	if (ret)
++		return dev_err_probe(dev, ret, "missing novatek,swrst-n8-addr\n");
++	device_property_read_u32(dev, "novatek,spi-rd-fast-addr",
++				 &ts->spi_rd_fast_addr);
++	if (!device_property_read_string(dev, "firmware-name", &fw_name))
++		ts->fw_name = fw_name;
++
++	spi->mode = SPI_MODE_0;
++	spi->bits_per_word = 8;
++	if (!spi->max_speed_hz)
++		spi->max_speed_hz = 1000000;
++	ret = spi_setup(spi);
++	if (ret)
++		return dev_err_probe(dev, ret, "spi_setup failed\n");
++
++	/* Logical 1 = reset asserted; the DT flag says the pin is active low. */
++	ts->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(ts->reset))
++		return dev_err_probe(dev, PTR_ERR(ts->reset), "reset gpio\n");
++
++	/* Same order as the downstream driver: engine reset, then release RESX. */
++	nvt_eng_reset(ts);
++	gpiod_set_value_cansleep(ts->reset, 0);
++	msleep(10);
++
++	ret = nvt_identify(ts);
++	if (ret)
++		return ret;
++	dev_info(dev, "found %s\n", ts->chip_name);
++
++	ret = nvt_init_input(ts);
++	if (ret)
++		return dev_err_probe(dev, ret, "input device\n");
++
++	ret = devm_request_threaded_irq(dev, spi->irq, NULL, nvt_irq_thread,
++					IRQF_ONESHOT | IRQF_NO_AUTOEN,
++					NVT_DRV_NAME, ts);
++	if (ret)
++		return dev_err_probe(dev, ret, "request irq\n");
++
++	ret = devm_add_action_or_reset(dev, nvt_stop, ts);
++	if (ret)
++		return ret;
++
++	ts->panel_follower.funcs = &nvt_panel_follower_funcs;
++	ret = devm_drm_panel_add_follower(dev, &ts->panel_follower);
++	if (ret == -ENODEV) {
++		/*
++		 * No "panel" property: load the firmware once, late enough for
++		 * the display to have been reset already.
++		 */
++		dev_info(dev, "not following a panel, loading firmware once\n");
++		WRITE_ONCE(ts->panel_on, true);
++		queue_delayed_work(system_long_wq, &ts->fw_work,
++				   msecs_to_jiffies(NVT_FW_NO_PANEL_MS));
++	} else if (ret) {
++		return dev_err_probe(dev, ret, "following the panel\n");
++	}
++
++	return 0;
++}
++
++static const struct of_device_id nvt_of_match[] = {
++	{ .compatible = "novatek,NVT-ts-spi" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, nvt_of_match);
++
++static const struct spi_device_id nvt_spi_id[] = {
++	{ "NVT-ts-spi" },
++	{ }
++};
++MODULE_DEVICE_TABLE(spi, nvt_spi_id);
++
++static struct spi_driver nvt_spi_driver = {
++	.probe = nvt_probe,
++	.id_table = nvt_spi_id,
++	.driver = {
++		.name = NVT_DRV_NAME,
++		.of_match_table = nvt_of_match,
++	},
++};
++module_spi_driver(nvt_spi_driver);
++
++MODULE_DESCRIPTION("Novatek NT36xxx host-download SPI touchscreen driver");
++MODULE_LICENSE("GPL");
++MODULE_FIRMWARE(NVT_DEFAULT_FW_NAME);
 diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
 index 5c52007f9..8de9f66fa 100644
 --- a/drivers/media/i2c/Kconfig
@@ -13801,31 +14581,13 @@ index 2123f6388..755d02d50 100644
  	.probe = camss_probe,
  	.remove = camss_remove,
 diff --git a/drivers/misc/Kconfig b/drivers/misc/Kconfig
-index 7364931da..774e0c9f9 100644
+index 7364931da..f6b0e3a73 100644
 --- a/drivers/misc/Kconfig
 +++ b/drivers/misc/Kconfig
-@@ -586,4 +586,52 @@ source "drivers/misc/keba/Kconfig"
+@@ -586,4 +586,23 @@ source "drivers/misc/keba/Kconfig"
  source "drivers/misc/amd-sbi/Kconfig"
  source "drivers/misc/rp1/Kconfig"
  source "drivers/misc/issei/Kconfig"
-+
-+config QSEECOM_FP
-+	tristate "Minimal QSEECom client for fingerprint TA experiments"
-+	depends on QCOM_QSEECOM && QCOM_TZMEM
-+	help
-+	  Misc device that loads a TrustZone application image (APP_START)
-+	  and exchanges request/response buffers with it.  Used to talk to
-+	  the sileadta fingerprint TA on Xiaomi Redmi 10C (sm6225) from
-+	  mainline.  The image is laid out by userspace.
-+
-+config SILEAD_FP
-+	tristate "Silead fingerprint sensor AP-side driver (minimal)"
-+	help
-+	  Minimal driver for the Silead fingerprint sensor on Xiaomi
-+	  Redmi 10C (sm6225).  The SPI bus belongs to the sileadta TrustZone
-+	  application; this driver only handles power rails, reset and the
-+	  finger-detect IRQ, exposing the vendor-compatible ioctl contract
-+	  (/dev/silead_fp, magic 's') used by tools/ta-load.c.
 +
 +config AW87XXX_MINI
 +	tristate "Awinic AW87xxx speaker PA (minimal)"
@@ -13835,17 +14597,6 @@ index 7364931da..774e0c9f9 100644
 +	  used for the loudspeaker on Xiaomi Redmi 10C (sm6225).
 +	  The analog-input PA is configured with the register tables
 +	  decoded from the vendor aw87xxx_acf.bin blob.
-+
-+config FS1599_MINI
-+	tristate "FourSemi FS1599 smart-boost (minimal)"
-+	depends on I2C
-+	help
-+	  Minimal driver for the FourSemi FS1599 smart-boost that
-+	  supplies PVDD for the AW87xxx speaker amplifier on Xiaomi
-+	  Redmi 10C (sm6225).  Applies the REG_COMMON + MUSIC scene
-+	  register tables decoded from the vendor fs1599.fsm preset
-+	  and exposes a sysfs power knob for the start_up/shut_down
-+	  sequences.
 +
 +config WL2866D
 +	tristate "Omnivision WL2866D camera LDO (minimal)"
@@ -13858,24 +14609,21 @@ index 7364931da..774e0c9f9 100644
 +
  endmenu
 diff --git a/drivers/misc/Makefile b/drivers/misc/Makefile
-index e8d8d5d88..a0962e692 100644
+index e8d8d5d88..f266a969f 100644
 --- a/drivers/misc/Makefile
 +++ b/drivers/misc/Makefile
-@@ -71,3 +71,8 @@ obj-y				+= keba/
+@@ -71,3 +71,5 @@ obj-y				+= keba/
  obj-y				+= amd-sbi/
  obj-$(CONFIG_MISC_RP1)		+= rp1/
  obj-$(CONFIG_INTEL_SSEI)	+= issei/
-+obj-$(CONFIG_QSEECOM_FP)		+= qseecom_fp.o
-+obj-$(CONFIG_SILEAD_FP)		+= silead_fp.o
 +obj-$(CONFIG_AW87XXX_MINI)		+= aw87xxx-mini.o
-+obj-$(CONFIG_FS1599_MINI)		+= fs1599-mini.o
 +obj-$(CONFIG_WL2866D)		+= wl2866d.o
 diff --git a/drivers/misc/aw87xxx-mini.c b/drivers/misc/aw87xxx-mini.c
 new file mode 100644
-index 000000000..7c940f4a3
+index 000000000..06e3e3500
 --- /dev/null
 +++ b/drivers/misc/aw87xxx-mini.c
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,194 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Minimal Awinic AW87xxx speaker PA driver for Redmi 10C bring-up.
@@ -13894,9 +14642,6 @@ index 000000000..7c940f4a3
 +#include <linux/slab.h>
 +#include <linux/sysfs.h>
 +#include <linux/device.h>
-+#include <linux/mutex.h>
-+
-+void lpass_rx_macro_register_pa_cb(void (*cb)(bool on));
 +
 +struct aw87xx_reg {
 +	u8 reg, val;
@@ -13970,11 +14715,8 @@ index 000000000..7c940f4a3
 +
 +struct aw87xx {
 +	struct i2c_client *client;
-+	struct mutex lock;
 +	int profile;
 +};
-+
-+static struct aw87xx *aw87xx_pa;
 +
 +static int aw87xx_apply(struct aw87xx *pa, int idx)
 +{
@@ -13982,7 +14724,6 @@ index 000000000..7c940f4a3
 +	const struct aw87xx_reg *r;
 +	int ret;
 +
-+	mutex_lock(&pa->lock);
 +	for (r = p->regs; r < p->regs + p->num; r++) {
 +		if (r->reg > 0x78)
 +			continue;
@@ -13990,26 +14731,14 @@ index 000000000..7c940f4a3
 +		if (ret < 0) {
 +			dev_err(&pa->client->dev,
 +				"write 0x%02x failed: %d\n", r->reg, ret);
-+			mutex_unlock(&pa->lock);
 +			return ret;
 +		}
 +	}
 +
 +	pa->profile = idx;
-+	mutex_unlock(&pa->lock);
 +	msleep(20);
 +	dev_info(&pa->client->dev, "profile '%s' applied\n", p->name);
 +	return 0;
-+}
-+
-+static void aw87xxx_pa_cb(bool on)
-+{
-+	struct aw87xx *pa = aw87xx_pa;
-+
-+	if (!pa)
-+		return;
-+
-+	aw87xx_apply(pa, on ? 0 : (int)ARRAY_SIZE(aw87xx_profiles) - 1);
 +}
 +
 +static ssize_t mode_show(struct device *dev, struct device_attribute *attr,
@@ -14052,7 +14781,7 @@ index 000000000..7c940f4a3
 +static int aw87xx_probe(struct i2c_client *client)
 +{
 +	struct aw87xx *pa;
-+	int chipid, ret;
++	int chipid;
 +
 +	chipid = i2c_smbus_read_byte_data(client, AW87XX_REG_CHIPID);
 +	if (chipid < 0) {
@@ -14064,25 +14793,11 @@ index 000000000..7c940f4a3
 +	pa = devm_kmalloc(&client->dev, sizeof(*pa), GFP_KERNEL);
 +	if (!pa)
 +		return -ENOMEM;
-+	mutex_init(&pa->lock);
 +	pa->client = client;
 +	pa->profile = ARRAY_SIZE(aw87xx_profiles) - 1; /* off */
 +	i2c_set_clientdata(client, pa);
 +
-+	ret = aw87xx_apply(pa, ARRAY_SIZE(aw87xx_profiles) - 1);
-+	if (ret)
-+		return ret;
-+
-+	aw87xx_pa = pa;
-+	lpass_rx_macro_register_pa_cb(aw87xxx_pa_cb);
-+
-+	return 0;
-+}
-+
-+static void aw87xx_remove(struct i2c_client *client)
-+{
-+	lpass_rx_macro_register_pa_cb(NULL);
-+	aw87xx_pa = NULL;
++	return aw87xx_apply(pa, ARRAY_SIZE(aw87xx_profiles) - 1);
 +}
 +
 +static const struct of_device_id aw87xx_of_match[] = {
@@ -14098,7 +14813,6 @@ index 000000000..7c940f4a3
 +		.dev_groups = aw87xx_groups,
 +	},
 +	.probe = aw87xx_probe,
-+	.remove = aw87xx_remove,
 +};
 +module_i2c_driver(aw87xx_driver);
 +
@@ -14116,312 +14830,6 @@ index d4fac2cac..ac24def9e 100644
  	ctx = fastrpc_context_alloc(fl, kernel, sc, args);
  	if (IS_ERR(ctx))
  		return PTR_ERR(ctx);
-diff --git a/drivers/misc/fs1599-mini.c b/drivers/misc/fs1599-mini.c
-new file mode 100644
-index 000000000..06e372ba1
---- /dev/null
-+++ b/drivers/misc/fs1599-mini.c
-@@ -0,0 +1,300 @@
-+// SPDX-License-Identifier: GPL-2.0
-+/*
-+ * Minimal FourSemi FS1599 smart-boost driver for Redmi 10C bring-up.
-+ *
-+ * FS1599 supplies PVDD for the AW87xxx speaker amplifier.  On Android the
-+ * vendor audio_fs1599 module + FSM framework configure it from
-+ * fs1599.fsm (Fourier preset).  This driver implements only the
-+ * FS1599-specific register sequences decoded from that preset and the
-+ * vendor fs1599.c ops:
-+ *
-+ *   probe:    i2c reset -> ACCKEY unlock -> REG_COMMON -> MUSIC scene -> lock
-+ *   power on:  fs1599_start_up() sequence
-+ *   power off: fs1599_shut_down() sequence
-+ *
-+ * Register access is 1-byte address + 16-bit big-endian value over I2C
-+ * (see vendor fsm_i2c.c).  The "registers" 0xF0xx in vendor sources map
-+ * to their low byte on the wire.
-+ */
-+
-+#include <linux/i2c.h>
-+#include <linux/module.h>
-+#include <linux/delay.h>
-+#include <linux/slab.h>
-+#include <linux/sysfs.h>
-+#include <linux/device.h>
-+
-+/* wire addresses (low byte of vendor 0xF0xx names) */
-+#define FS1599_PWRCTRL	0x10
-+#define FS1599_SYSCTRL	0x11
-+#define FS1599_GAINCTRL	0x18
-+#define FS1599_ACCKEY	0x1f
-+#define FS1599_CHIPINI	0x0e
-+#define FS1599_ANACTRL	0xc0
-+
-+struct fs1599_reg {
-+	u8 addr;
-+	u8 pos;	/* bit position */
-+	u8 len;	/* bit count - 1 */
-+	u16 value;
-+};
-+
-+#define R16(a, v)	{ .addr = (a), .pos = 0, .len = 15, .value = (v) }
-+#define RBF(a, p, l, v)	{ .addr = (a), .pos = (p), .len = (l), .value = (v) }
-+
-+/* FSM_SCENE_COMMON from fs1599.fsm */
-+static const struct fs1599_reg fs1599_common[] = {
-+	R16(0x3e, 0x8500), R16(0x3f, 0x8110), R16(0x58, 0x8250),
-+	R16(0x59, 0x082c), R16(0x5a, 0x00ac), R16(0x5b, 0x2000),
-+	R16(0x1f, 0xca91), R16(0xd7, 0x0410), R16(0x1f, 0x0000),
-+	RBF(0xbc, 15, 0, 0x113e),
-+};
-+
-+/* FSM_SCENE_MUSIC (scene bit 0x0001) from fs1599.fsm */
-+static const struct fs1599_reg fs1599_scene_music[] = {
-+	R16(0x21, 0x0413), RBF(0x22, 8, 2, 0x0003), R16(0x23, 0x0032),
-+	R16(0x18, 0x000a), RBF(0x3e, 15, 0, 0x0000), RBF(0x3f, 15, 0, 0x0000),
-+	RBF(0xbc, 15, 0, 0x0000), R16(0x1f, 0xca91), R16(0x58, 0x8250),
-+	R16(0x59, 0x082c), RBF(0x19, 0, 4, 0x000e), R16(0x5a, 0x80ba),
-+	R16(0x5b, 0x2004), R16(0x1f, 0x0000),
-+};
-+
-+struct fs1599 {
-+	struct i2c_client *client;
-+	bool on;
-+	bool ready;
-+};
-+
-+static int fs1599_xfer(struct i2c_client *client, u8 *buf, int len)
-+{
-+	struct i2c_msg msg = {
-+		.addr = client->addr,
-+		.flags = 0,
-+		.len = len,
-+		.buf = buf,
-+	};
-+	int ret;
-+
-+	ret = i2c_transfer(client->adapter, &msg, 1);
-+	if (ret != 1) {
-+		dev_err(&client->dev, "i2c xfer len %d failed: %d\n", len, ret);
-+		return ret < 0 ? ret : -EIO;
-+	}
-+	return 0;
-+}
-+
-+static int fs1599_write(struct i2c_client *client, u8 reg, u16 val)
-+{
-+	u8 buf[3] = { reg, val >> 8, val & 0xff };
-+
-+	return fs1599_xfer(client, buf, sizeof(buf));
-+}
-+
-+static int fs1599_read(struct i2c_client *client, u8 reg, u16 *val)
-+{
-+	u8 wbuf[1] = { reg };
-+	u8 rbuf[2];
-+	struct i2c_msg msgs[2] = {
-+		{ .addr = client->addr, .flags = 0, .len = 1, .buf = wbuf },
-+		{ .addr = client->addr, .flags = I2C_M_RD, .len = 2, .buf = rbuf },
-+	};
-+	int ret;
-+
-+	ret = i2c_transfer(client->adapter, msgs, 2);
-+	if (ret != 2) {
-+		dev_err(&client->dev, "i2c read 0x%02x failed: %d\n", reg, ret);
-+		return ret < 0 ? ret : -EIO;
-+	}
-+	*val = (rbuf[0] << 8) | rbuf[1];
-+	return 0;
-+}
-+
-+static int fs1599_reg_write_tbl(struct i2c_client *client,
-+				const struct fs1599_reg *tbl, size_t num)
-+{
-+	const struct fs1599_reg *r;
-+	int ret = 0;
-+
-+	for (r = tbl; r < tbl + num; r++) {
-+		if (r->pos == 0 && r->len == 15) {
-+			ret |= fs1599_write(client, r->addr, r->value);
-+			continue;
-+		}
-+		/* partial update: mask = ((1 << (len+1)) - 1) << pos */
-+		{
-+			u16 old, mask, val;
-+			u32 v;
-+
-+			ret |= fs1599_read(client, r->addr, &old);
-+			mask = ((1U << (r->len + 1)) - 1) << r->pos;
-+			v = ((u32)r->value << r->pos) & mask;
-+			val = (old & ~mask) | (u16)v;
-+			ret |= fs1599_write(client, r->addr, val);
-+		}
-+	}
-+	return ret;
-+}
-+
-+/* vendor fs1599_i2c_reset: PWRCTRL=2, dummy read, 15ms, PWRCTRL=1, wait CHIPINI */
-+static int fs1599_i2c_reset(struct i2c_client *client)
-+{
-+	u16 val = 0;
-+	int i, ret = 0;
-+
-+	for (i = 0; i < 5; i++) {
-+		ret = fs1599_write(client, FS1599_PWRCTRL, 0x0002);
-+		ret |= fs1599_read(client, FS1599_PWRCTRL, &val);
-+		msleep(15);
-+		ret |= fs1599_write(client, FS1599_PWRCTRL, 0x0001);
-+		ret |= fs1599_read(client, FS1599_CHIPINI, &val);
-+		if (ret)
-+			continue;
-+		if (val == 0x0003 || val == 0x0300)
-+			return 0;
-+	}
-+	dev_err(&client->dev, "fs1599 reset timeout (chipini=0x%04x)\n", val);
-+	return ret ? ret : -ETIMEDOUT;
-+}
-+
-+/* vendor fs1599_reg_init */
-+static int fs1599_reg_init(struct i2c_client *client)
-+{
-+	int ret;
-+
-+	ret = fs1599_i2c_reset(client);
-+	ret |= fs1599_write(client, FS1599_ACCKEY, 0x0091);
-+	ret |= fs1599_reg_write_tbl(client, fs1599_common,
-+				     ARRAY_SIZE(fs1599_common));
-+	ret |= fs1599_reg_write_tbl(client, fs1599_scene_music,
-+				     ARRAY_SIZE(fs1599_scene_music));
-+	ret |= fs1599_write(client, FS1599_ACCKEY, 0x0000);
-+	if (ret)
-+		dev_err(&client->dev, "fs1599 reg_init failed: %d\n", ret);
-+	return ret;
-+}
-+
-+/* vendor fs1599_start_up */
-+static int fs1599_start_up(struct i2c_client *client)
-+{
-+	int ret;
-+
-+	ret = fs1599_write(client, FS1599_ACCKEY, 0xca91);
-+	ret |= fs1599_write(client, FS1599_ANACTRL, 0x0010);
-+	ret |= fs1599_write(client, FS1599_PWRCTRL, 0x0000);
-+	ret |= fs1599_write(client, FS1599_SYSCTRL, 0x00c0);
-+	msleep(10);
-+	ret |= fs1599_write(client, FS1599_ANACTRL, 0x0000);
-+	ret |= fs1599_write(client, FS1599_ACCKEY, 0x0000);
-+	return ret;
-+}
-+
-+/* vendor fs1599_shut_down */
-+static int fs1599_shut_down(struct i2c_client *client)
-+{
-+	int ret;
-+
-+	ret = fs1599_write(client, FS1599_SYSCTRL, 0x0000);
-+	msleep(20);
-+	ret |= fs1599_write(client, FS1599_PWRCTRL, 0x0001);
-+	return ret;
-+}
-+
-+static ssize_t power_show(struct device *dev, struct device_attribute *attr,
-+			  char *buf)
-+{
-+	struct fs1599 *fs = dev_get_drvdata(dev);
-+
-+	return sysfs_emit(buf, "%s\n", fs->on ? "on" : "off");
-+}
-+
-+static ssize_t power_store(struct device *dev, struct device_attribute *attr,
-+			   const char *buf, size_t count)
-+{
-+	struct fs1599 *fs = dev_get_drvdata(dev);
-+	struct i2c_client *client = fs->client;
-+	int ret;
-+
-+	if (sysfs_streq(buf, "on")) {
-+		if (fs->on)
-+			return count;
-+		if (!fs->ready) {
-+			ret = fs1599_reg_init(client);
-+			if (ret)
-+				return -EIO;
-+			fs->ready = true;
-+		}
-+		ret = fs1599_start_up(client);
-+		if (!ret)
-+			fs->on = true;
-+	} else if (sysfs_streq(buf, "off")) {
-+		if (!fs->on)
-+			return count;
-+		ret = fs1599_shut_down(client);
-+		if (!ret)
-+			fs->on = false;
-+	} else {
-+		return -EINVAL;
-+	}
-+	return ret ? -EIO : count;
-+}
-+
-+static DEVICE_ATTR_RW(power);
-+
-+static struct attribute *fs1599_attrs[] = {
-+	&dev_attr_power.attr,
-+	NULL,
-+};
-+
-+static const struct attribute_group fs1599_group = {
-+	.attrs = fs1599_attrs,
-+};
-+
-+static const struct attribute_group *fs1599_groups[] = {
-+	&fs1599_group,
-+	NULL,
-+};
-+
-+static int fs1599_probe(struct i2c_client *client)
-+{
-+	struct fs1599 *fs;
-+	int ret;
-+
-+	fs = devm_kzalloc(&client->dev, sizeof(*fs), GFP_KERNEL);
-+	if (!fs)
-+		return -ENOMEM;
-+	fs->client = client;
-+	i2c_set_clientdata(client, fs);
-+
-+	/* Chip may be unpowered at boot; bind anyway and let 'power on'
-+	 * retry the init sequence lazily. */
-+	ret = fs1599_reg_init(client);
-+	if (ret) {
-+		dev_warn(&client->dev,
-+			 "fs1599 not ready yet (%d), will retry on power-on\n",
-+			 ret);
-+	} else {
-+		fs->ready = true;
-+		dev_info(&client->dev,
-+			 "fs1599 configured (music scene, boost off)\n");
-+	}
-+	return 0;
-+}
-+
-+static const struct of_device_id fs1599_of_match[] = {
-+	{ .compatible = "foursemi,fs15xx" },
-+	{ }
-+};
-+MODULE_DEVICE_TABLE(of, fs1599_of_match);
-+
-+static struct i2c_driver fs1599_driver = {
-+	.driver = {
-+		.name = "fs1599-mini",
-+		.of_match_table = fs1599_of_match,
-+		.dev_groups = fs1599_groups,
-+	},
-+	.probe = fs1599_probe,
-+};
-+module_i2c_driver(fs1599_driver);
-+
-+MODULE_DESCRIPTION("Minimal FourSemi FS1599 smart-boost driver (Redmi 10C)");
-+MODULE_LICENSE("GPL");
 diff --git a/drivers/misc/wl2866d.c b/drivers/misc/wl2866d.c
 new file mode 100644
 index 000000000..b9639bc66
@@ -14684,305 +15092,6 @@ index e57588c19..f7f43aece 100644
  		return;
  	}
  
-diff --git a/drivers/nfc/nxp-nci/core.c b/drivers/nfc/nxp-nci/core.c
-index 448e5a4e7..452e7dda4 100644
---- a/drivers/nfc/nxp-nci/core.c
-+++ b/drivers/nfc/nxp-nci/core.c
-@@ -123,11 +123,187 @@ static const struct nci_driver_ops nxp_nci_core_ops[] = {
- 	},
- };
- 
-+/*
-+ * NCI config frames captured verbatim from stock Android
-+ * (NFCSNOOP_LOG dump) during NFC-on on the SN100U: GID-2 NFCEE
-+ * discover frames, the 3-byte GID-3 proprietary frames and the
-+ * GID-0 SET_CONFIG/GET_CONFIG frames that arm the proprietary
-+ * MIFARE interface.  The 0x21 RF-management frames from the same
-+ * capture (RF_DISCOVER/RF_DEACTIVATE/RF poll config) are NOT
-+ * replayed here: they would start RF discovery before the kernel
-+ * issues its own RF_DISCOVER_MAP and the map request then fails
-+ * with NCI_STATUS_SEMANTIC_ERROR.  Those frames are handled by the
-+ * pre/post_discover hooks instead.
-+ */
-+static const u8 nxp_sn100u_init_blob[] = {
-+	0x22, 0x00, 0x00, 0x03, 0x00, 0x05, 0x03, 0x00, 0x02, 0x03, 0x00, 0x05,
-+	0x03, 0x00, 0x02, 0x03, 0x00, 0x03, 0x03, 0x00, 0x0a, 0x22, 0x01, 0x02,
-+	0x80, 0x01, 0x03, 0x00, 0x03, 0x03, 0x00, 0x03, 0x03, 0x00, 0x03, 0x03,
-+	0x00, 0x06, 0x20, 0x03, 0x03, 0x01, 0xa0, 0xf0, 0x20, 0x03, 0x03, 0x01,
-+	0xa0, 0x07, 0x20, 0x03, 0x03, 0x01, 0xa0, 0x44, 0x20, 0x03, 0x02, 0x01,
-+	0x52, 0x20, 0x03, 0x03, 0x01, 0xa0, 0xf0, 0x20, 0x02, 0x04, 0x01, 0x02,
-+	0x01, 0x00, 0x20, 0x09, 0x01, 0x02, 0x20, 0x02, 0x0a, 0x03, 0x32, 0x01,
-+	0x20, 0x38, 0x01, 0x01, 0x50, 0x01, 0x00,
-+};
-+static const u8 nxp_sn100u_init_lens[] = {
-+	3, 3, 3, 3, 3, 3, 3, 5, 3, 3, 3, 3, 6, 6, 6, 5, 6, 7, 4, 13,
-+};
-+
-+/*
-+ * Exact per-poll sequence stock Android emits before its final
-+ * 7-tech RF_DISCOVER (NFCSNOOP_LOG): two proprietary-only
-+ * RF_DISCOVERs (0x80/0x81) each followed by RF_DEACTIVATE, the
-+ * 99-byte RF poll configuration (0x21 0x01 0x60, poll-tech AID
-+ * TLVs) and a SET_CONFIG.  These frames "arm" the proprietary
-+ * MIFARE poll techs so the card is discovered with rf_protocol
-+ * 0x80 and the follow-up RF_DISCOVER_SELECT succeeds; without
-+ * them the select fails with NCI_STATUS_DISCOVERY_TARGET_
-+ * ACTIVATION_FAILED (0xa1).
-+ */
-+static const u8 nxp_sn100u_pre_disc_blob[] = {
-+	0x21, 0x03, 0x05, 0x02, 0x80, 0x01, 0x81, 0x01, 0x21, 0x06, 0x01, 0x00,
-+	0x21, 0x01, 0x60,0x00,0x08,0x02,0x10,0x00,0x11,0x32,0x50,0x41,0x59,0x2e,0x53,0x59,0x53,0x2e,0x44,0x44,0x46,0x30,0x31,0x02,0x0f,0x00,0x11,0xa0,0x00,0x00,0x08,0x09,0x43,0x43,0x43,0x44,0x4b,0x46,0x76,0x31,0x02,0x07,0x00,0x11,0xf0,0x00,0x00,0xfe,0x2c,0x02,0x0c,0x00,0x11,0x4f,0x53,0x45,0x2e,0x56,0x41,0x53,0x2e,0x30,0x31,0x02,0x0b,0x00,0x11,0xa0,0x00,0x00,0x04,0x76,0xd0,0x00,0x01,0x11,0x02,0x0a,0x00,0x11,0xa0,0x00,0x00,0x06,0x47,0x2f,0x00,0x02,0x03,0x04,0x00,0x11,0xfe,0xfe,0x01,0x03,0x00,0x01,0x05,
-+	0x20, 0x02, 0x07, 0x02, 0x32, 0x01, 0x20, 0x38, 0x01, 0x01,
-+	0x21, 0x03, 0x05, 0x02, 0x80, 0x01, 0x81, 0x01, 0x21, 0x06, 0x01, 0x00,
-+	0x20, 0x02, 0x17, 0x01, 0x29, 0x14, 0x46, 0x66, 0x6d, 0x01, 0x01, 0x12,
-+	0x02, 0x02, 0x07, 0xff, 0x03, 0x02, 0x00, 0x03, 0x04, 0x01, 0x64, 0x07,
-+	0x01, 0x03,
-+	0x20, 0x02, 0x07, 0x02, 0x32, 0x01, 0x20, 0x38, 0x01, 0x01,
-+};
-+static const u8 nxp_sn100u_pre_disc_lens[] = { 8, 4, 99, 10, 8, 4, 26, 10 };
-+
-+static const u8 nxp_sn100u_post_disc_blob[] = {
-+	0x20, 0x09, 0x01, 0x00, 0x20, 0x02, 0x04, 0x01, 0x02, 0x01, 0x01,
-+};
-+static const u8 nxp_sn100u_post_disc_lens[] = { 4, 7 };
-+
-+static void nxp_nci_send_raw_seq(struct nci_dev *ndev,
-+				 const u8 *blob, const u8 *lens,
-+				 unsigned int n)
-+{
-+	struct sk_buff *skb;
-+	unsigned int off = 0, i;
-+
-+	for (i = 0; i < n; i++) {
-+		skb = nci_skb_alloc(ndev, lens[i], GFP_KERNEL);
-+		if (!skb)
-+			return;
-+		skb_put_data(skb, blob + off, lens[i]);
-+		off += lens[i];
-+		skb_queue_tail(&ndev->cmd_q, skb);
-+	}
-+	queue_work(ndev->cmd_wq, &ndev->cmd_work);
-+}
-+
-+/*
-+ * Direct variant for the init replay: several init frames (the
-+ * 3-byte GID-3 commands) are answered only by notifications/data
-+ * packets, never by an RSP, so they would stall the cmd_q
-+ * lockstep.  Send them straight to the transport instead; post_setup
-+ * runs in process context with no request pending, so the async
-+ * responses are harmless.
-+ */
-+static void nxp_nci_send_raw_seq_direct(struct nci_dev *ndev,
-+					const u8 *blob, const u8 *lens,
-+					unsigned int n)
-+{
-+	struct sk_buff *skb;
-+	unsigned int off = 0, i;
-+
-+	for (i = 0; i < n; i++) {
-+		skb = nci_skb_alloc(ndev, lens[i], GFP_KERNEL);
-+		if (!skb)
-+			return;
-+		skb_put_data(skb, blob + off, lens[i]);
-+		off += lens[i];
-+		ndev->ops->send(ndev, skb);
-+		msleep(30);
-+	}
-+}
-+
-+static void nxp_nci_pre_discover(struct nci_dev *ndev, __u32 im_protocols)
-+{
-+	if (!(im_protocols & NFC_PROTO_MIFARE_MASK))
-+		return;
-+	nxp_nci_send_raw_seq(ndev, nxp_sn100u_pre_disc_blob,
-+			     nxp_sn100u_pre_disc_lens,
-+			     ARRAY_SIZE(nxp_sn100u_pre_disc_lens));
-+}
-+
-+static void nxp_nci_post_discover(struct nci_dev *ndev)
-+{
-+	nxp_nci_send_raw_seq(ndev, nxp_sn100u_post_disc_blob,
-+			     nxp_sn100u_post_disc_lens,
-+			     ARRAY_SIZE(nxp_sn100u_post_disc_lens));
-+}
-+
-+static int nxp_sn100u_seq_enable = 1;
-+module_param_named(seq_enable, nxp_sn100u_seq_enable, int, 0644);
-+MODULE_PARM_DESC(seq_enable,
-+		 " replay the stock Android SN100U init sequence");
-+
-+static int nxp_nci_mfc_raw = 1;
-+module_param_named(mfc_raw, nxp_nci_mfc_raw, int, 0644);
-+MODULE_PARM_DESC(mfc_raw,
-+		 " activate MIFARE targets on the SN100U proprietary "
-+		 "RF protocol/interface 0x80 (frame I/F) like stock Android");
-+
-+static int nxp_nci_post_setup(struct nci_dev *ndev)
-+{
-+	/*
-+	 * Replay the stock Android init sequence once per open: the
-+	 * controller drops this config on every CORE_RESET/INIT, so it
-+	 * must be resent on every open — a once-per-boot replay leaves
-+	 * the proprietary 0x80 MIFARE interface disabled.
-+	 */
-+	if (nxp_sn100u_seq_enable)
-+		nxp_nci_send_raw_seq_direct(ndev, nxp_sn100u_init_blob,
-+					    nxp_sn100u_init_lens,
-+					    ARRAY_SIZE(nxp_sn100u_init_lens));
-+
-+	return 0;
-+}
-+
-+/*
-+ * MIFARE on the SN100U lives on the NXP proprietary RF interface:
-+ * stock Android selects MIFARE targets with rf_protocol=0x80 /
-+ * rf_interface=0x80 (wire frame "21 04 03 01 80 80"), on which the
-+ * controller understands the '40 <sector> <flags> [key]' auth and
-+ * '10 <mifare frame>' wrappers used by NxpMfcReader.  With the
-+ * standard T2T/FRAME selection the SN100U accepts data packets but
-+ * never produces a DATA_PKT response.
-+ *
-+ * The proprietary poll techs 0x80/0x81 are reported as MIFARE so the
-+ * generic NCI core accepts the targets.
-+ */
-+static __u32 nxp_nci_get_rfprotocol(struct nci_dev *ndev,
-+				    __u8 rf_protocol)
-+{
-+	if (rf_protocol == 0x80 || rf_protocol == 0x81)
-+		return NFC_PROTO_MIFARE_MASK;
-+	return 0;
-+}
-+
-+static void nxp_nci_rf_select_iface(struct nci_dev *ndev,
-+				    struct nci_rf_discover_select_cmd *cmd)
-+{
-+	if (nxp_nci_mfc_raw &&
-+	    cmd->rf_protocol == NCI_RF_PROTOCOL_T2T) {
-+		cmd->rf_protocol = 0x80;
-+		cmd->rf_interface = 0x80;
-+	}
-+}
-+
- static const struct nci_ops nxp_nci_ops = {
- 	.open = nxp_nci_open,
- 	.close = nxp_nci_close,
- 	.send = nxp_nci_send,
-+	.post_setup = nxp_nci_post_setup,
- 	.fw_download = nxp_nci_fw_download,
-+	.get_rfprotocol = nxp_nci_get_rfprotocol,
-+	.rf_select_iface = nxp_nci_rf_select_iface,
-+	.pre_discover = nxp_nci_pre_discover,
-+	.post_discover = nxp_nci_post_discover,
- 	.core_ops = nxp_nci_core_ops,
- 	.n_core_ops = ARRAY_SIZE(nxp_nci_core_ops),
- };
-@@ -191,10 +367,15 @@ void nxp_nci_remove(struct nci_dev *ndev)
- 	if (info->phy_ops->set_mode)
- 		info->phy_ops->set_mode(info->phy_id, NXP_NCI_MODE_COLD);
- 
-+	mutex_unlock(&info->info_lock);
-+
-+	/*
-+	 * nci_unregister_device() -> nci_close_device() calls back into
-+	 * nxp_nci_close() which takes info->info_lock again, so the lock
-+	 * must not be held across it (it is not recursive).
-+	 */
- 	nci_unregister_device(ndev);
- 	nci_free_device(ndev);
--
--	mutex_unlock(&info->info_lock);
- }
- EXPORT_SYMBOL(nxp_nci_remove);
- 
-diff --git a/drivers/nfc/nxp-nci/i2c.c b/drivers/nfc/nxp-nci/i2c.c
-index 92ce096e9..9cb5e461a 100644
---- a/drivers/nfc/nxp-nci/i2c.c
-+++ b/drivers/nfc/nxp-nci/i2c.c
-@@ -67,6 +67,9 @@ static int nxp_nci_i2c_write(void *phy_id, struct sk_buff *skb)
- 	if (phy->hard_fault != 0)
- 		return phy->hard_fault;
- 
-+	dev_dbg(&client->dev, "tx %u bytes: %*ph\n", skb->len,
-+		skb->len, skb->data);
-+
- 	r = i2c_master_send(client, skb->data, skb->len);
- 	if (r < 0) {
- 		/* Retry, chip was in standby */
-@@ -195,6 +198,7 @@ static irqreturn_t nxp_nci_i2c_irq_thread_fn(int irq, void *phy_id)
- 
- 	struct sk_buff *skb = NULL;
- 	int r = 0;
-+	int retry;
- 
- 	if (!phy || !phy->ndev)
- 		goto exit_irq_none;
-@@ -214,16 +218,31 @@ static irqreturn_t nxp_nci_i2c_irq_thread_fn(int irq, void *phy_id)
- 	if (phy->hard_fault != 0)
- 		goto exit_irq_handled;
- 
--	switch (info->mode) {
--	case NXP_NCI_MODE_NCI:
--		r = nxp_nci_i2c_nci_read(phy, &skb);
--		break;
--	case NXP_NCI_MODE_FW:
--		r = nxp_nci_i2c_fw_read(phy, &skb);
--		break;
--	case NXP_NCI_MODE_COLD:
--		r = -EREMOTEIO;
--		break;
-+	/*
-+	 * IRQs can fire while the chip is still booting after a VEN cycle
-+	 * or while it is in a low-power state: the slave then NAKs the
-+	 * first read (-EREMOTEIO) or has no data ready (-ENXIO).  Retry a
-+	 * few times before treating it as a real fault — the upstream code
-+	 * latched hard_fault on a single -EREMOTEIO, which then blocked
-+	 * every later NCI transaction until the next COLD transition.
-+	 */
-+	for (r = 0, retry = 0; retry < 5; retry++) {
-+		switch (info->mode) {
-+		case NXP_NCI_MODE_NCI:
-+			r = nxp_nci_i2c_nci_read(phy, &skb);
-+			break;
-+		case NXP_NCI_MODE_FW:
-+			r = nxp_nci_i2c_fw_read(phy, &skb);
-+			break;
-+		case NXP_NCI_MODE_COLD:
-+		default:
-+			/* Stale IRQ: nothing to read, not a fault. */
-+			goto exit_irq_handled;
-+		}
-+
-+		if (r != -EREMOTEIO && r != -ENXIO && r != -EIO)
-+			break;
-+		usleep_range(1500, 2500);
- 	}
- 
- 	if (r == -EREMOTEIO) {
-@@ -244,6 +263,9 @@ static irqreturn_t nxp_nci_i2c_irq_thread_fn(int irq, void *phy_id)
- 		goto exit_irq_handled;
- 	}
- 
-+	dev_dbg(&client->dev, "rx %u bytes: %*ph\n", skb->len,
-+		skb->len, skb->data);
-+
- 	switch (info->mode) {
- 	case NXP_NCI_MODE_NCI:
- 		nci_recv_frame(phy->ndev, skb);
-@@ -346,8 +368,13 @@ static void nxp_nci_i2c_remove(struct i2c_client *client)
- {
- 	struct nxp_nci_i2c_phy *phy = i2c_get_clientdata(client);
- 
--	nxp_nci_remove(phy->ndev);
-+	/*
-+	 * Kill the IRQ first: the threaded handler must not run while
-+	 * nxp_nci_remove() tears down the nci_dev, and free_irq() also
-+	 * waits for an in-flight handler invocation.
-+	 */
- 	free_irq(client->irq, phy);
-+	nxp_nci_remove(phy->ndev);
- }
- 
- static const struct i2c_device_id nxp_nci_i2c_id_table[] = {
 diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c b/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c
 index d4aca22c1..6598527c2 100644
 --- a/drivers/phy/qualcomm/phy-qcom-qmp-ufs.c
@@ -19061,320 +19170,6 @@ index b91a7b460..2cf571166 100644
  
  /* GCC resets */
  #define GCC_QUSB2PHY_PRIM_BCR					0
-diff --git a/include/linux/firmware/qcom/qcom_scm.h b/include/linux/firmware/qcom/qcom_scm.h
-index 5747bd191..60fa6526e 100644
---- a/include/linux/firmware/qcom/qcom_scm.h
-+++ b/include/linux/firmware/qcom/qcom_scm.h
-@@ -172,6 +172,8 @@ int qcom_scm_shm_bridge_delete(u64 handle);
- int qcom_scm_qseecom_app_get_id(const char *app_name, u32 *app_id);
- int qcom_scm_qseecom_app_send(u32 app_id, void *req, size_t req_size,
- 			      void *rsp, size_t rsp_size);
-+int qcom_scm_qseecom_app_load(void *img, size_t img_len, u32 *app_id);
-+int qcom_scm_qseecom_app_shutdown(u32 app_id);
- 
- #else /* CONFIG_QCOM_QSEECOM */
- 
-@@ -187,6 +189,17 @@ static inline int qcom_scm_qseecom_app_send(u32 app_id,
- 	return -EINVAL;
- }
- 
-+static inline int qcom_scm_qseecom_app_load(void *img, size_t img_len,
-+					    u32 *app_id)
-+{
-+	return -EINVAL;
-+}
-+
-+static inline int qcom_scm_qseecom_app_shutdown(u32 app_id)
-+{
-+	return -EINVAL;
-+}
-+
- #endif /* CONFIG_QCOM_QSEECOM */
- 
- int qcom_scm_qtee_invoke_smc(phys_addr_t inbuf, size_t inbuf_size,
-diff --git a/include/net/nfc/nci_core.h b/include/net/nfc/nci_core.h
-index 664d5058e..2e99407dd 100644
---- a/include/net/nfc/nci_core.h
-+++ b/include/net/nfc/nci_core.h
-@@ -71,6 +71,10 @@ struct nci_ops {
- 	int   (*post_setup)(struct nci_dev *ndev);
- 	int   (*fw_download)(struct nci_dev *ndev, const char *firmware_name);
- 	__u32 (*get_rfprotocol)(struct nci_dev *ndev, __u8 rf_protocol);
-+	void  (*rf_select_iface)(struct nci_dev *ndev,
-+				 struct nci_rf_discover_select_cmd *cmd);
-+	void  (*pre_discover)(struct nci_dev *ndev, __u32 im_protocols);
-+	void  (*post_discover)(struct nci_dev *ndev);
- 	int   (*discover_se)(struct nci_dev *ndev);
- 	int   (*disable_se)(struct nci_dev *ndev, u32 se_idx);
- 	int   (*enable_se)(struct nci_dev *ndev, u32 se_idx);
-diff --git a/net/nfc/nci/core.c b/net/nfc/nci/core.c
-index 73e3a9647..7930601c7 100644
---- a/net/nfc/nci/core.c
-+++ b/net/nfc/nci/core.c
-@@ -163,7 +163,7 @@ static void nci_reset_req(struct nci_dev *ndev, const void *opt)
- {
- 	struct nci_core_reset_cmd cmd;
- 
--	cmd.reset_type = NCI_RESET_TYPE_RESET_CONFIG;
-+	cmd.reset_type = NCI_RESET_TYPE_KEEP_CONFIG;
- 	nci_send_cmd(ndev, NCI_OP_CORE_RESET_CMD, 1, &cmd);
- }
- 
-@@ -187,6 +187,44 @@ static void nci_init_complete_req(struct nci_dev *ndev, const void *opt)
- 	/* set rf mapping configurations */
- 	*num = 0;
- 
-+	/*
-+	 * Explicitly map T1T, T2T, T3T, T5T to Frame RF interface.
-+	 * The NCI spec says unmapped protocols default to Frame RF,
-+	 * but NXP NCI 2.0 controllers (e.g. SN100U) require explicit
-+	 * mappings for tag data exchange to work.
-+	 *
-+	 * Exception: on the SN100U (rf_select_iface) stock Android does
-+	 * not map T2T at all; leaving it unmapped lets the controller
-+	 * activate MIFARE targets on its proprietary interface
-+	 * (proto/iface 0x80) instead of plain Frame RF.
-+	 */
-+	if (!ndev->ops->rf_select_iface) {
-+	if (*num < NCI_MAX_NUM_MAPPING_CONFIGS) {
-+		cfg[*num].rf_protocol = NCI_RF_PROTOCOL_T1T;
-+		cfg[*num].mode = NCI_DISC_MAP_MODE_POLL;
-+		cfg[*num].rf_interface = NCI_RF_INTERFACE_FRAME;
-+		(*num)++;
-+	}
-+	if (*num < NCI_MAX_NUM_MAPPING_CONFIGS) {
-+		cfg[*num].rf_protocol = NCI_RF_PROTOCOL_T2T;
-+		cfg[*num].mode = NCI_DISC_MAP_MODE_POLL;
-+		cfg[*num].rf_interface = NCI_RF_INTERFACE_FRAME;
-+		(*num)++;
-+	}
-+	if (*num < NCI_MAX_NUM_MAPPING_CONFIGS) {
-+		cfg[*num].rf_protocol = NCI_RF_PROTOCOL_T3T;
-+		cfg[*num].mode = NCI_DISC_MAP_MODE_POLL;
-+		cfg[*num].rf_interface = NCI_RF_INTERFACE_FRAME;
-+		(*num)++;
-+	}
-+	if (*num < NCI_MAX_NUM_MAPPING_CONFIGS) {
-+		cfg[*num].rf_protocol = NCI_RF_PROTOCOL_T5T;
-+		cfg[*num].mode = NCI_DISC_MAP_MODE_POLL;
-+		cfg[*num].rf_interface = NCI_RF_INTERFACE_FRAME;
-+		(*num)++;
-+	}
-+	}
-+
- 	/* by default mapping is set to NCI_RF_INTERFACE_FRAME */
- 	for (i = 0; i < ndev->num_supported_rf_interfaces; i++) {
- 		if (ndev->supported_rf_interfaces[i] ==
-@@ -209,6 +247,20 @@ static void nci_init_complete_req(struct nci_dev *ndev, const void *opt)
- 			break;
- 	}
- 
-+	/*
-+	 * Stock Android's SN100U discover map is exactly three entries:
-+	 * ISO_DEP poll+listen -> ISO_DEP, NFC_DEP poll+listen -> NFC_DEP
-+	 * and T3T listen -> FRAME.  T2T/MIFARE stays unmapped so the
-+	 * proprietary 0x80/0x81 poll techs can claim it.
-+	 */
-+	if (ndev->ops->rf_select_iface &&
-+	    *num < NCI_MAX_NUM_MAPPING_CONFIGS) {
-+		cfg[*num].rf_protocol = NCI_RF_PROTOCOL_T3T;
-+		cfg[*num].mode = NCI_DISC_MAP_MODE_LISTEN;
-+		cfg[*num].rf_interface = NCI_RF_INTERFACE_FRAME;
-+		(*num)++;
-+	}
-+
- 	nci_send_cmd(ndev, NCI_OP_RF_DISCOVER_MAP_CMD,
- 		     (1 + ((*num) * sizeof(struct disc_map_config))), &cmd);
- }
-@@ -244,6 +296,9 @@ static void nci_rf_discover_req(struct nci_dev *ndev, const void *opt)
- 	const struct nci_rf_discover_param *param = opt;
- 	struct nci_rf_disc_cmd cmd;
- 
-+	if (ndev->ops->pre_discover)
-+		ndev->ops->pre_discover(ndev, param->im_protocols);
-+
- 	cmd.num_disc_configs = 0;
- 
- 	if ((cmd.num_disc_configs < NCI_MAX_NUM_RF_CONFIGS) &&
-@@ -274,6 +329,33 @@ static void nci_rf_discover_req(struct nci_dev *ndev, const void *opt)
- 		cmd.num_disc_configs++;
- 	}
- 
-+	/*
-+	 * Stock Android also polls NFC-A in active mode (0x03) and the
-+	 * NXP SN100U proprietary MIFARE techs (0x80/0x81) whenever MIFARE
-+	 * is requested.  Without them the controller only reports the
-+	 * target as T2T on the FRAME interface and rejects a proprietary
-+	 * RF_DISCOVER_SELECT (status 0x06).
-+	 *
-+	 * The order matters: stock Android lists them between the F and
-+	 * V poll techs ("... 02 01 03 01 80 01 81 01 06 01"), and the
-+	 * SN100U activates the card on the proprietary interface only
-+	 * with that exact ordering.
-+	 */
-+	if ((cmd.num_disc_configs < NCI_MAX_NUM_RF_CONFIGS - 2) &&
-+	    (param->im_protocols & NFC_PROTO_MIFARE_MASK) &&
-+	    ndev->ops->rf_select_iface) {
-+		cmd.disc_configs[cmd.num_disc_configs].rf_tech_and_mode =
-+			NCI_NFC_A_ACTIVE_POLL_MODE;
-+		cmd.disc_configs[cmd.num_disc_configs].frequency = 1;
-+		cmd.num_disc_configs++;
-+		cmd.disc_configs[cmd.num_disc_configs].rf_tech_and_mode = 0x80;
-+		cmd.disc_configs[cmd.num_disc_configs].frequency = 1;
-+		cmd.num_disc_configs++;
-+		cmd.disc_configs[cmd.num_disc_configs].rf_tech_and_mode = 0x81;
-+		cmd.disc_configs[cmd.num_disc_configs].frequency = 1;
-+		cmd.num_disc_configs++;
-+	}
-+
- 	if ((cmd.num_disc_configs < NCI_MAX_NUM_RF_CONFIGS) &&
- 	    (param->im_protocols & NFC_PROTO_ISO15693_MASK)) {
- 		cmd.disc_configs[cmd.num_disc_configs].rf_tech_and_mode =
-@@ -297,6 +379,9 @@ static void nci_rf_discover_req(struct nci_dev *ndev, const void *opt)
- 	nci_send_cmd(ndev, NCI_OP_RF_DISCOVER_CMD,
- 		     (1 + (cmd.num_disc_configs * sizeof(struct disc_config))),
- 		     &cmd);
-+
-+	if (ndev->ops->post_discover)
-+		ndev->ops->post_discover(ndev);
- }
- 
- struct nci_rf_discover_select_param {
-@@ -326,6 +411,9 @@ static void nci_rf_discover_select_req(struct nci_dev *ndev, const void *opt)
- 		break;
- 	}
- 
-+	if (ndev->ops->rf_select_iface)
-+		ndev->ops->rf_select_iface(ndev, &cmd);
-+
- 	nci_send_cmd(ndev, NCI_OP_RF_DISCOVER_SELECT_CMD,
- 		     sizeof(struct nci_rf_discover_select_cmd), &cmd);
- }
-@@ -939,7 +1027,29 @@ static int nci_activate_target(struct nfc_dev *nfc_dev,
- 		return -EINVAL;
- 	}
- 
--	if (atomic_read(&ndev->state) == NCI_W4_HOST_SELECT) {
-+	/*
-+	 * The SN100U auto-activates a lone target on the standard
-+	 * Frame interface before the host can select, and rejects
-+	 * RF_DISCOVER_SELECT while a link is up (status 0x06).
-+	 * Stock Android drops the RF link with RF_DEACTIVATE in
-+	 * sleep mode (the discovered target list is kept and the
-+	 * controller returns to W4_HOST_SELECT) and only then sends
-+	 * RF_DISCOVER_SELECT for the proprietary interface.
-+	 */
-+	if (atomic_read(&ndev->state) == NCI_POLL_ACTIVE &&
-+	    ndev->ops->rf_select_iface) {
-+		rc = nci_request(ndev, nci_rf_deactivate_req,
-+				 (void *)NCI_DEACTIVATE_TYPE_SLEEP_MODE,
-+				 msecs_to_jiffies(NCI_RF_DEACTIVATE_TIMEOUT));
-+		if (rc) {
-+			pr_err("deactivate before select failed (%d)\n", rc);
-+			return rc;
-+		}
-+	}
-+
-+	if (atomic_read(&ndev->state) == NCI_W4_HOST_SELECT ||
-+	    (atomic_read(&ndev->state) == NCI_POLL_ACTIVE &&
-+	     ndev->ops->rf_select_iface)) {
- 		param.rf_discovery_id = nci_target->logical_idx;
- 
- 		if (protocol == NFC_PROTO_JEWEL)
-diff --git a/net/nfc/nci/ntf.c b/net/nfc/nci/ntf.c
-index f5c9a8ab7..5b04648f7 100644
---- a/net/nfc/nci/ntf.c
-+++ b/net/nfc/nci/ntf.c
-@@ -380,6 +380,23 @@ static int nci_add_new_protocol(struct nci_dev *ndev,
- 		target->is_iso15693 = 1;
- 		target->iso15693_dsfid = nfcv_poll->dsfid;
- 		memcpy(target->iso15693_uid, nfcv_poll->uid, NFC_ISO15693_UID_MAXSIZE);
-+	} else if (rf_protocol >= 0x80) {
-+		/*
-+		 * Proprietary poll techs (e.g. NXP SN100U MIFARE 0x80/0x81)
-+		 * are only accepted when the driver maps the rf_protocol via
-+		 * get_rfprotocol(); their RF parameters use the NFC-A layout.
-+		 */
-+		nfca_poll = (struct rf_tech_specific_params_nfca_poll *)params;
-+
-+		target->sens_res = nfca_poll->sens_res;
-+		target->sel_res = nfca_poll->sel_res;
-+		target->nfcid1_len = nfca_poll->nfcid1_len;
-+		if (target->nfcid1_len > ARRAY_SIZE(target->nfcid1))
-+			return -EPROTO;
-+		if (target->nfcid1_len > 0) {
-+			memcpy(target->nfcid1, nfca_poll->nfcid1,
-+			       target->nfcid1_len);
-+		}
- 	} else {
- 		pr_err("unsupported rf_tech_and_mode 0x%x\n", rf_tech_and_mode);
- 		return -EPROTO;
-@@ -499,10 +516,21 @@ static int nci_rf_discover_ntf_packet(struct nci_dev *ndev,
- 			break;
- 
- 		default:
--			pr_err("unsupported rf_tech_and_mode 0x%x\n",
--			       ntf.rf_tech_and_mode);
--			data += ntf.rf_tech_specific_params_len;
--			add_target = false;
-+			if (ntf.rf_protocol >= 0x80) {
-+				/* Proprietary poll techs carry NFC-A style
-+				 * RF parameters. */
-+				data = nci_extract_rf_params_nfca_passive_poll(
-+					ndev,
-+					&(ntf.rf_tech_specific_params.nfca_poll),
-+					data, ntf.rf_tech_specific_params_len);
-+				if (IS_ERR(data))
-+					return PTR_ERR(data);
-+			} else {
-+				pr_err("unsupported rf_tech_and_mode 0x%x\n",
-+				       ntf.rf_tech_and_mode);
-+				data += ntf.rf_tech_specific_params_len;
-+				add_target = false;
-+			}
- 		}
- 	}
- 
-@@ -796,6 +824,17 @@ static int nci_rf_intf_activated_ntf_packet(struct nci_dev *ndev,
- 			break;
- 
- 		default:
-+			if (ntf.rf_protocol >= 0x80) {
-+				/* Proprietary poll techs carry NFC-A style
-+				 * RF parameters. */
-+				data = nci_extract_rf_params_nfca_passive_poll(
-+					ndev,
-+					&(ntf.rf_tech_specific_params.nfca_poll),
-+					data, ntf.rf_tech_specific_params_len);
-+				if (IS_ERR(data))
-+					return -EINVAL;
-+				break;
-+			}
- 			pr_err("unsupported activation_rf_tech_and_mode 0x%x\n",
- 			       ntf.activation_rf_tech_and_mode);
- 			err = NCI_STATUS_RF_PROTOCOL_ERROR;
-@@ -1054,7 +1093,7 @@ void nci_ntf_packet(struct nci_dev *ndev, struct sk_buff *skb)
- 		break;
- 
- 	default:
--		pr_err("unknown ntf opcode 0x%x\n", ntf_opcode);
-+		pr_debug("unknown ntf opcode 0x%x\n", ntf_opcode);
- 		break;
- 	}
- 
-diff --git a/net/nfc/nci/rsp.c b/net/nfc/nci/rsp.c
-index b0ab4f5ac..34c0c820e 100644
---- a/net/nfc/nci/rsp.c
-+++ b/net/nfc/nci/rsp.c
-@@ -449,7 +449,7 @@ void nci_rsp_packet(struct nci_dev *ndev, struct sk_buff *skb)
- 		break;
- 
- 	default:
--		pr_err("unknown rsp opcode 0x%x\n", rsp_opcode);
-+		pr_debug("unknown rsp opcode 0x%x\n", rsp_opcode);
- 		break;
- 	}
- 
 diff --git a/net/qrtr/ns.c b/net/qrtr/ns.c
 index bcb090ee7..e46977b8b 100644
 --- a/net/qrtr/ns.c
@@ -19434,404 +19229,3 @@ index bcb090ee7..e46977b8b 100644
  	/* As the qrtr ns socket owner and creator is the same module, we have
  	 * to decrease the qrtr module reference count to guarantee that it
  	 * remains zero after the ns socket is created, otherwise, executing
-diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
-index 282a6aaa9..2c6233674 100644
---- a/sound/soc/codecs/lpass-rx-macro.c
-+++ b/sound/soc/codecs/lpass-rx-macro.c
-@@ -3,6 +3,7 @@
- 
- #include <linux/cleanup.h>
- #include <linux/module.h>
-+#include <linux/delay.h>
- #include <linux/init.h>
- #include <linux/io.h>
- #include <linux/platform_device.h>
-@@ -1902,6 +1903,14 @@ static int rx_macro_get_channel_map(const struct snd_soc_dai *dai,
- 	return 0;
- }
- 
-+static void (*lpass_pa_cb)(bool on);
-+
-+void lpass_rx_macro_register_pa_cb(void (*cb)(bool on))
-+{
-+	lpass_pa_cb = cb;
-+}
-+EXPORT_SYMBOL_GPL(lpass_rx_macro_register_pa_cb);
-+
- static int rx_macro_digital_mute(struct snd_soc_dai *dai, int mute, int stream)
- {
- 	struct snd_soc_component *component = dai->component;
-@@ -1949,9 +1958,31 @@ static int rx_macro_digital_mute(struct snd_soc_dai *dai, int mute, int stream)
- 			}
- 		}
- 	}
-+
-+	if (lpass_pa_cb && dai->id == RX_MACRO_AIF2_PB) {
-+		lpass_pa_cb(!mute);
-+		if (mute)
-+			msleep(500);
-+	}
-+
- 	return 0;
- }
- 
-+void lpass_rx_macro_mute_path(struct snd_soc_component *component, int rx_idx,
-+			      bool mute)
-+{
-+	struct rx_macro *rx = snd_soc_component_get_drvdata(component);
-+	u32 val = mute ? CDC_RX_PATH_PGA_MUTE_ENABLE : 0;
-+	u16 reg = CDC_RX_RXn_RX_PATH_CTL(rx, rx_idx);
-+	u16 mix_reg = CDC_RX_RXn_RX_PATH_MIX_CTL(rx, rx_idx);
-+
-+	snd_soc_component_update_bits(component, reg,
-+				      CDC_RX_PATH_PGA_MUTE_MASK, val);
-+	snd_soc_component_update_bits(component, mix_reg,
-+				      CDC_RX_PATH_PGA_MUTE_MASK, val);
-+}
-+EXPORT_SYMBOL_GPL(lpass_rx_macro_mute_path);
-+
- static const struct snd_soc_dai_ops rx_macro_dai_ops = {
- 	.hw_params = rx_macro_hw_params,
- 	.get_channel_map = rx_macro_get_channel_map,
-@@ -2171,10 +2202,6 @@ static int rx_macro_config_compander(struct snd_soc_component *component,
- {
- 	u8 pcm_rate, val;
- 
--	/* AUX does not have compander */
--	if (comp == INTERP_AUX)
--		return 0;
--
- 	pcm_rate = snd_soc_component_read(component, CDC_RX_RXn_RX_PATH_CTL(rx, comp)) & 0x0F;
- 	if (pcm_rate < 0x06)
- 		val = 0x03;
-@@ -2192,6 +2219,11 @@ static int rx_macro_config_compander(struct snd_soc_component *component,
- 	if (SND_SOC_DAPM_EVENT_OFF(event))
- 		snd_soc_component_update_bits(component, CDC_RX_RXn_RX_PATH_CFG3(rx, comp),
- 					      CDC_RX_DC_COEFF_SEL_MASK, 0x3);
-+
-+	/* AUX does not have compander */
-+	if (comp == INTERP_AUX)
-+		return 0;
-+
- 	if (!rx->comp_enabled[comp])
- 		return 0;
- 
-@@ -2389,7 +2421,8 @@ static int rx_macro_config_classh(struct snd_soc_component *component,
- 	case INTERP_AUX:
- 		snd_soc_component_update_bits(component,
- 				CDC_RX_RXn_RX_PATH_CFG0(rx, 2),
--				CDC_RX_RX2_DLY_Z_EN_MASK, 1);
-+				CDC_RX_RX2_DLY_Z_EN_MASK,
-+				CDC_RX_DLY_ZN_ENABLE);
- 		snd_soc_component_write_field(component,
- 				CDC_RX_RXn_RX_PATH_CFG0(rx, 2),
- 				CDC_RX_RX2_CLSH_EN_MASK, 1);
-diff --git a/sound/soc/codecs/lpass-va-macro.c b/sound/soc/codecs/lpass-va-macro.c
-index dbc5795b9..2ee4211ee 100644
---- a/sound/soc/codecs/lpass-va-macro.c
-+++ b/sound/soc/codecs/lpass-va-macro.c
-@@ -1508,6 +1508,12 @@ static int va_macro_set_lpass_codec_version(struct va_macro *va)
- 		case 0:
- 			version = LPASS_CODEC_VERSION_2_0;
- 			break;
-+		case 1:
-+		case 2:
-+		case 3:
-+		case 4:
-+			version = LPASS_CODEC_VERSION_2_1;
-+			break;
- 		case 5:
- 			version = LPASS_CODEC_VERSION_2_5;
- 			break;
-diff --git a/sound/soc/codecs/wcd937x.c b/sound/soc/codecs/wcd937x.c
-index 0dd05604f..994e3343c 100644
---- a/sound/soc/codecs/wcd937x.c
-+++ b/sound/soc/codecs/wcd937x.c
-@@ -547,9 +547,6 @@ static int wcd937x_codec_aux_dac_event(struct snd_soc_dapm_widget *w,
- 		snd_soc_component_update_bits(component,
- 					      WCD937X_DIGITAL_CDC_ANA_CLK_CTL,
- 					      BIT(2), BIT(2));
--		snd_soc_component_update_bits(component,
--					      WCD937X_AUX_AUXPA,
--					      BIT(4), BIT(4));
- 		snd_soc_component_update_bits(component,
- 					      WCD937X_DIGITAL_CDC_DIG_CLK_CTL,
- 					      BIT(2), BIT(2));
-@@ -566,9 +563,6 @@ static int wcd937x_codec_aux_dac_event(struct snd_soc_dapm_widget *w,
- 		snd_soc_component_update_bits(component,
- 					      WCD937X_DIGITAL_CDC_ANA_CLK_CTL,
- 					      BIT(2), 0x00);
--		snd_soc_component_update_bits(component,
--					      WCD937X_AUX_AUXPA,
--					      BIT(4), 0x00);
- 		break;
- 	}
- 
-@@ -663,7 +657,7 @@ static int wcd937x_codec_enable_hphl_pa(struct snd_soc_dapm_widget *w,
- 		usleep_range(100, 110);
- 		set_bit(HPH_PA_DELAY, &wcd937x->status_mask);
- 		snd_soc_component_update_bits(component,
--					      WCD937X_DIGITAL_PDM_WD_CTL0, 0x07, 0x03);
-+					      WCD937X_DIGITAL_PDM_WD_CTL0, 0x17, 0x13);
- 		break;
- 	case SND_SOC_DAPM_POST_PMU:
- 		if (test_bit(HPH_PA_DELAY, &wcd937x->status_mask)) {
-@@ -699,7 +693,7 @@ static int wcd937x_codec_enable_hphl_pa(struct snd_soc_dapm_widget *w,
- 
- 		wcd_mbhc_event_notify(wcd937x->wcd_mbhc, WCD_EVENT_POST_HPHL_PA_OFF);
- 		snd_soc_component_update_bits(component,
--					      WCD937X_DIGITAL_PDM_WD_CTL0, 0x07, 0x00);
-+					      WCD937X_DIGITAL_PDM_WD_CTL0, 0x17, 0x00);
- 		snd_soc_component_update_bits(component,
- 					      WCD937X_ANA_HPH, BIT(5), 0x00);
- 		wcd_clsh_ctrl_set_state(wcd937x->clsh_info,
-@@ -712,11 +706,17 @@ static int wcd937x_codec_enable_hphl_pa(struct snd_soc_dapm_widget *w,
- 	return 0;
- }
- 
-+void lpass_rx_macro_mute_path(struct snd_soc_component *component, int rx_idx,
-+			      bool mute);
-+static struct snd_soc_component *
-+wcd937x_get_rx_macro(struct snd_soc_component *component);
-+
- static int wcd937x_codec_enable_aux_pa(struct snd_soc_dapm_widget *w,
- 				       struct snd_kcontrol *kcontrol,
- 				       int event)
- {
- 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
-+	struct snd_soc_component *rx_macro = wcd937x_get_rx_macro(component);
- 	struct wcd937x_priv *wcd937x = snd_soc_component_get_drvdata(component);
- 	int hph_mode = wcd937x->hph_mode;
- 	u8 val;
-@@ -724,7 +724,6 @@ static int wcd937x_codec_enable_aux_pa(struct snd_soc_dapm_widget *w,
- 	switch (event) {
- 	case SND_SOC_DAPM_PRE_PMU:
- 		val = WCD937X_DIGITAL_PDM_WD_CTL2_EN |
--		      WCD937X_DIGITAL_PDM_WD_CTL2_TIMEOUT_SEL |
- 		      WCD937X_DIGITAL_PDM_WD_CTL2_HOLD_OFF;
- 		snd_soc_component_update_bits(component,
- 					      WCD937X_DIGITAL_PDM_WD_CTL2,
-@@ -737,23 +736,14 @@ static int wcd937x_codec_enable_aux_pa(struct snd_soc_dapm_widget *w,
- 			snd_soc_component_update_bits(component,
- 						      WCD937X_ANA_RX_SUPPLIES,
- 						      BIT(1), BIT(1));
--		/* Enable AUX PA related RX supplies */
--		snd_soc_component_update_bits(component,
--					      WCD937X_ANA_RX_SUPPLIES,
--					      BIT(6), BIT(6));
--		snd_soc_component_update_bits(component,
--					      WCD937X_ANA_RX_SUPPLIES,
--					      BIT(7), BIT(7));
- 		enable_irq(wcd937x->aux_pdm_wd_int);
-+		if (rx_macro)
-+			lpass_rx_macro_mute_path(rx_macro, 2, false);
- 		break;
- 	case SND_SOC_DAPM_PRE_PMD:
-+		if (rx_macro)
-+			lpass_rx_macro_mute_path(rx_macro, 2, true);
- 		disable_irq_nosync(wcd937x->aux_pdm_wd_int);
--		snd_soc_component_update_bits(component,
--					      WCD937X_ANA_RX_SUPPLIES,
--					      BIT(6), 0x00);
--		snd_soc_component_update_bits(component,
--					      WCD937X_ANA_RX_SUPPLIES,
--					      BIT(7), 0x00);
- 		break;
- 	case SND_SOC_DAPM_POST_PMD:
- 		usleep_range(2000, 2010);
-@@ -771,11 +761,31 @@ static int wcd937x_codec_enable_aux_pa(struct snd_soc_dapm_widget *w,
- 	return 0;
- }
- 
-+void lpass_rx_macro_mute_path(struct snd_soc_component *component, int rx_idx,
-+			      bool mute);
-+
-+static struct snd_soc_component *
-+wcd937x_get_rx_macro(struct snd_soc_component *component)
-+{
-+	struct snd_soc_component *c;
-+
-+	if (!component->card)
-+		return NULL;
-+
-+	for_each_card_components(component->card, c) {
-+		if (!strcmp(c->name, "RX-MACRO"))
-+			return c;
-+	}
-+
-+	return NULL;
-+}
-+
- static int wcd937x_codec_enable_ear_pa(struct snd_soc_dapm_widget *w,
- 				       struct snd_kcontrol *kcontrol,
- 				       int event)
- {
- 	struct snd_soc_component *component = snd_soc_dapm_to_component(w->dapm);
-+	struct snd_soc_component *rx_macro = wcd937x_get_rx_macro(component);
- 	struct wcd937x_priv *wcd937x = snd_soc_component_get_drvdata(component);
- 	int hph_mode = wcd937x->hph_mode;
- 
-@@ -788,11 +798,11 @@ static int wcd937x_codec_enable_ear_pa(struct snd_soc_dapm_widget *w,
- 		if (wcd937x->ear_rx_path & EAR_RX_PATH_AUX)
- 			snd_soc_component_update_bits(component,
- 						      WCD937X_DIGITAL_PDM_WD_CTL2,
--						      BIT(0), BIT(0));
-+						      0x05, 0x05);
- 		else
- 			snd_soc_component_update_bits(component,
- 						      WCD937X_DIGITAL_PDM_WD_CTL0,
--						      0x07, 0x03);
-+						      0x17, 0x13);
- 		if (!wcd937x->comp1_enable)
- 			snd_soc_component_update_bits(component,
- 						      WCD937X_ANA_EAR_COMPANDER_CTL,
-@@ -809,8 +819,13 @@ static int wcd937x_codec_enable_ear_pa(struct snd_soc_dapm_widget *w,
- 			enable_irq(wcd937x->aux_pdm_wd_int);
- 		else
- 			enable_irq(wcd937x->hphl_pdm_wd_int);
-+
-+		if (!(wcd937x->ear_rx_path & EAR_RX_PATH_AUX) && rx_macro)
-+			lpass_rx_macro_mute_path(rx_macro, 0, false);
- 		break;
- 	case SND_SOC_DAPM_PRE_PMD:
-+		if (!(wcd937x->ear_rx_path & EAR_RX_PATH_AUX) && rx_macro)
-+			lpass_rx_macro_mute_path(rx_macro, 0, true);
- 		if (wcd937x->ear_rx_path & EAR_RX_PATH_AUX)
- 			disable_irq_nosync(wcd937x->aux_pdm_wd_int);
- 		else
-@@ -832,11 +847,25 @@ static int wcd937x_codec_enable_ear_pa(struct snd_soc_dapm_widget *w,
- 		if (wcd937x->ear_rx_path & EAR_RX_PATH_AUX)
- 			snd_soc_component_update_bits(component,
- 						      WCD937X_DIGITAL_PDM_WD_CTL2,
--						      BIT(0), 0x00);
-+						      0x05, 0x00);
- 		else
- 			snd_soc_component_update_bits(component,
- 						      WCD937X_DIGITAL_PDM_WD_CTL0,
--						      0x07, 0x00);
-+						      0x17, 0x00);
-+		usleep_range(10000, 10010);
-+		/* disable EAR CnP FSM */
-+		snd_soc_component_update_bits(component,
-+					      WCD937X_EAR_EAR_EN_REG,
-+					      BIT(1), 0x00);
-+		/* toggle EAR PA to let PA control registers take effect */
-+		snd_soc_component_update_bits(component, WCD937X_ANA_EAR,
-+					      BIT(7), BIT(7));
-+		snd_soc_component_update_bits(component, WCD937X_ANA_EAR,
-+					      BIT(7), 0x00);
-+		/* enable EAR CnP FSM */
-+		snd_soc_component_update_bits(component,
-+					      WCD937X_EAR_EAR_EN_REG,
-+					      BIT(1), BIT(1));
- 		break;
- 	}
- 
-@@ -1266,6 +1295,41 @@ static int wcd937x_rx_hph_mode_put(struct snd_kcontrol *kcontrol,
- 	return -EINVAL;
- }
- 
-+static int wcd937x_aux_path_mode_get(struct snd_kcontrol *kcontrol,
-+				     struct snd_ctl_elem_value *ucontrol)
-+{
-+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
-+	int aux_mode;
-+
-+	aux_mode = (snd_soc_component_read(component,
-+			WCD937X_DIGITAL_CDC_PATH_MODE) & 0x40) >> 6;
-+	ucontrol->value.integer.value[0] = aux_mode;
-+
-+	return 0;
-+}
-+
-+static int wcd937x_aux_path_mode_put(struct snd_kcontrol *kcontrol,
-+				     struct snd_ctl_elem_value *ucontrol)
-+{
-+	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
-+	int aux_mode;
-+
-+	aux_mode = ucontrol->value.enumerated.item[0];
-+
-+	if (aux_mode) {
-+		snd_soc_component_update_bits(component,
-+				WCD937X_DIGITAL_CDC_PATH_MODE, 0x40, 0x40);
-+		snd_soc_component_update_bits(component,
-+				WCD937X_AUX_AUXPA, 0x10, 0x10);
-+	} else {
-+		snd_soc_component_update_bits(component,
-+				WCD937X_DIGITAL_CDC_PATH_MODE, 0x40, 0x00);
-+		snd_soc_component_update_bits(component,
-+				WCD937X_AUX_AUXPA, 0x10, 0x00);
-+	}
-+	return 0;
-+}
-+
- static int wcd937x_get_compander(struct snd_kcontrol *kcontrol,
- 				 struct snd_ctl_elem_value *ucontrol)
- {
-@@ -1374,6 +1438,14 @@ static const char * const rx_hph_mode_mux_text[] = {
- static const struct soc_enum rx_hph_mode_mux_enum =
- 	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(rx_hph_mode_mux_text), rx_hph_mode_mux_text);
- 
-+static const char * const wcd937x_aux_path_mode_text[] = {
-+	"HP_MODE", "NORMAL_MODE",
-+};
-+
-+static const struct soc_enum wcd937x_aux_path_mode_enum =
-+	SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(wcd937x_aux_path_mode_text),
-+			    wcd937x_aux_path_mode_text);
-+
- /* MBHC related */
- static void wcd937x_mbhc_clk_setup(struct snd_soc_component *component,
- 				   bool enable)
-@@ -2058,6 +2130,8 @@ static const struct snd_kcontrol_new wcd937x_snd_controls[] = {
- 	SOC_SINGLE_TLV("ADC1 Volume", WCD937X_ANA_TX_CH1, 0, 20, 0, analog_gain),
- 	SOC_SINGLE_TLV("ADC2 Volume", WCD937X_ANA_TX_CH2, 0, 20, 0, analog_gain),
- 	SOC_SINGLE_TLV("ADC3 Volume", WCD937X_ANA_TX_CH3, 0, 20, 0, analog_gain),
-+	SOC_ENUM_EXT("AUX PATH Mode", wcd937x_aux_path_mode_enum,
-+		     wcd937x_aux_path_mode_get, wcd937x_aux_path_mode_put),
- 
- 	SOC_SINGLE_EXT("HPHL Switch", WCD937X_HPH_L, 0, 1, 0,
- 		       wcd937x_get_swr_port, wcd937x_set_swr_port),
-@@ -2976,6 +3050,9 @@ static void wcd937x_remove(struct platform_device *pdev)
- static const struct of_device_id wcd937x_of_match[] = {
- 	{ .compatible = "qcom,wcd9370-codec" },
- 	{ .compatible = "qcom,wcd9375-codec" },
-+	/* khaje/bengal vendor DT uses the generic wcd937x name; the
-+	 * actual variant is identified at runtime via the efuse chipid */
-+	{ .compatible = "qcom,wcd937x-codec" },
- 	{ }
- };
- MODULE_DEVICE_TABLE(of, wcd937x_of_match);
-diff --git a/sound/soc/codecs/wcd937x.h b/sound/soc/codecs/wcd937x.h
-index 3d0ba3cc0..b85a159bf 100644
---- a/sound/soc/codecs/wcd937x.h
-+++ b/sound/soc/codecs/wcd937x.h
-@@ -395,7 +395,7 @@
- #define WCD937X_DIGITAL_PDM_WD_CTL2_HOLD_OFF	BIT(2)
- #define WCD937X_DIGITAL_PDM_WD_CTL2_TIMEOUT_SEL	BIT(1)
- #define WCD937X_DIGITAL_PDM_WD_CTL2_EN		BIT(0)
--#define WCD937X_DIGITAL_PDM_WD_CTL2_MASK	GENMASK(2, 0)
-+#define WCD937X_DIGITAL_PDM_WD_CTL2_MASK	(BIT(0) | BIT(2))
- #define WCD937X_DIGITAL_INTR_MODE		0x346A
- #define WCD937X_DIGITAL_INTR_MASK_0		0x346B
- #define WCD937X_DIGITAL_INTR_MASK_1		0x346C
-diff --git a/sound/soc/qcom/sm8250.c b/sound/soc/qcom/sm8250.c
-index 76dc3a3f4..fc0659e99 100644
---- a/sound/soc/qcom/sm8250.c
-+++ b/sound/soc/qcom/sm8250.c
-@@ -171,6 +171,14 @@ static void sm8250_add_be_ops(struct snd_soc_card *card)
- 			link->exit = sm8250_snd_exit;
- 			link->be_hw_params_fixup = sm8250_be_hw_params_fixup;
- 			link->ops = &sm8250_be_ops;
-+		} else {
-+			/*
-+			 * Power the front-end down immediately at PCM close.
-+			 * The default delayed pmdown work (5 s) keeps the codec
-+			 * analog path alive after the stream has stopped and
-+			 * produces a delayed pop on WCD937x EAR shutdown.
-+			 */
-+			link->ignore_pmdown_time = 1;
- 		}
- 	}
- }

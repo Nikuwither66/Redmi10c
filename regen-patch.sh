@@ -9,6 +9,7 @@ git add -N \
 	arch/arm64/boot/dts/qcom/sm6225-xiaomi-rain.dts \
 	arch/arm64/boot/dts/qcom/sm6225.dtsi \
 	drivers/input/touchscreen/fts_spi \
+	drivers/input/touchscreen/nt36xxx_spi \
 	drivers/media/i2c/ov02b1b.c \
 	drivers/gpu/drm/panel/Kconfig \
 	drivers/gpu/drm/panel/Makefile \
@@ -16,7 +17,6 @@ git add -N \
 	drivers/gpu/drm/msm/dsi/phy/dsi_phy.c \
 	drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c \
 	drivers/misc/aw87xxx-mini.c \
-	drivers/misc/fs1599-mini.c \
 	drivers/misc/wl2866d.c \
 	drivers/pinctrl/qcom/pinctrl-khaje.c \
 	drivers/power/supply/sh366101_fg.c \
