@@ -12152,10 +12152,10 @@ index 000000000..6994f7278
 +obj-$(CONFIG_TOUCHSCREEN_NOVATEK_NT36XXX_SPI) += nt36xxx_spi.o
 diff --git a/drivers/input/touchscreen/nt36xxx_spi/nt36xxx_spi.c b/drivers/input/touchscreen/nt36xxx_spi/nt36xxx_spi.c
 new file mode 100644
-index 000000000..5e13e2ee0
+index 000000000..f8928efb4
 --- /dev/null
 +++ b/drivers/input/touchscreen/nt36xxx_spi/nt36xxx_spi.c
-@@ -0,0 +1,977 @@
+@@ -0,0 +1,1162 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Novatek NT36xxx "host download" SPI touchscreen driver
@@ -12190,7 +12190,9 @@ index 000000000..5e13e2ee0
 +#include <linux/kernel.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
++#include <linux/notifier.h>
 +#include <linux/of.h>
++#include <linux/power_supply.h>
 +#include <linux/property.h>
 +#include <linux/slab.h>
 +#include <linux/spi/spi.h>
@@ -12230,6 +12232,11 @@ index 000000000..5e13e2ee0
 +#define EVENT_MAP_RESET_COMPLETE	0x60
 +#define EVENT_MAP_FWINFO		0x78
 +#define EVENT_MAP_PROJECTID		0x9A
++
++/* Host commands written to EVENT_MAP_HOST_CMD */
++#define NVT_HOST_CMD_PWR_PLUG_IN	0x53	/* charger/USB connected */
++#define NVT_HOST_CMD_PWR_PLUG_OUT	0x51
++#define NVT_HOST_CMD_RETRIES		5
 +
 +#define RESET_STATE_INIT	0xA0
 +#define RESET_STATE_MAX		0xAF
@@ -12318,6 +12325,20 @@ index 000000000..5e13e2ee0
 +	const char *chip_name;
 +	u8 fw_ver;
 +	u16 pid;
++	u8 x_num, y_num;		/* sensor grid, from the firmware */
++	u16 abs_x_max, abs_y_max;	/* coordinate range, from the firmware */
++
++	struct notifier_block psy_nb;
++	struct work_struct psy_work;
++	bool charger_sent;		/* what the chip was last told (lock) */
++
++	/*
++	 * Copy of the firmware image.  The file normally lives in the initramfs,
++	 * which is gone once the real root is mounted, but the image has to be
++	 * written again after every panel reset (screen off/on, suspend).
++	 */
++	u8 *fw_cache;
++	size_t fw_cache_size;
 +
 +	/* Serialises all SPI traffic, firmware download and report reading. */
 +	struct mutex lock;
@@ -12517,6 +12538,10 @@ index 000000000..5e13e2ee0
 +
 +		if (buf[1] + buf[2] == 0xFF) {	/* fw_ver + ~fw_ver */
 +			ts->fw_ver = buf[1];
++			ts->x_num = buf[3];
++			ts->y_num = buf[4];
++			ts->abs_x_max = (buf[5] << 8) | buf[6];
++			ts->abs_y_max = (buf[7] << 8) | buf[8];
 +			ret = 0;
 +			break;
 +		}
@@ -12551,6 +12576,93 @@ index 000000000..5e13e2ee0
 +	dev_err(&ts->spi->dev, "firmware did not reach reset state 0x%02X (0x%02X)\n",
 +		state, buf[1]);
 +	return -ETIMEDOUT;
++}
++
++/* ------------------------------------------------------ charger notification */
++
++/*
++ * Send a host command and wait for the firmware to acknowledge it by clearing
++ * the command register.  Called with ts->lock held and the firmware running.
++ */
++static int nvt_cmd_store(struct nvt_ts *ts, u8 cmd)
++{
++	u8 buf[2];
++	int i, ret;
++
++	ret = nvt_set_page(ts, nvt_map.event_buf_addr);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < NVT_HOST_CMD_RETRIES; i++) {
++		buf[0] = EVENT_MAP_HOST_CMD;
++		buf[1] = cmd;
++		ret = nvt_spi_write(ts, buf, 2);
++		if (ret)
++			return ret;
++
++		msleep(20);
++
++		buf[0] = EVENT_MAP_HOST_CMD;
++		buf[1] = 0xFF;
++		ret = nvt_spi_read(ts, buf, 2);
++		if (!ret && buf[1] == 0x00)
++			return 0;
++	}
++
++	dev_warn(&ts->spi->dev, "host command 0x%02X not acknowledged (0x%02X)\n",
++		 cmd, buf[1]);
++	return -ETIMEDOUT;
++}
++
++/*
++ * Tell the firmware whether a charger or USB host is attached, so it can switch
++ * to its charger-noise filtering.  Called with ts->lock held.
++ */
++static void nvt_apply_charger(struct nvt_ts *ts, bool plugged)
++{
++	if (plugged == ts->charger_sent)
++		return;
++
++	if (!nvt_cmd_store(ts, plugged ? NVT_HOST_CMD_PWR_PLUG_IN :
++					 NVT_HOST_CMD_PWR_PLUG_OUT)) {
++		ts->charger_sent = plugged;
++		dev_info(&ts->spi->dev, "charger mode %s\n",
++			 plugged ? "on" : "off");
++	}
++}
++
++static bool nvt_charger_present(void)
++{
++	return power_supply_is_system_supplied() > 0;
++}
++
++static void nvt_psy_work(struct work_struct *work)
++{
++	struct nvt_ts *ts = container_of(work, struct nvt_ts, psy_work);
++	bool plugged = nvt_charger_present();
++
++	mutex_lock(&ts->lock);
++	if (READ_ONCE(ts->active))
++		nvt_apply_charger(ts, plugged);
++	mutex_unlock(&ts->lock);
++}
++
++static int nvt_psy_notify(struct notifier_block *nb, unsigned long event,
++			  void *data)
++{
++	struct nvt_ts *ts = container_of(nb, struct nvt_ts, psy_nb);
++
++	if (event == PSY_EVENT_PROP_CHANGED)
++		schedule_work(&ts->psy_work);
++	return NOTIFY_OK;
++}
++
++static void nvt_psy_unreg(void *data)
++{
++	struct nvt_ts *ts = data;
++
++	power_supply_unreg_notifier(&ts->psy_nb);
++	cancel_work_sync(&ts->psy_work);
 +}
 +
 +/* --------------------------------------------------------- firmware load */
@@ -12774,36 +12886,46 @@ index 000000000..5e13e2ee0
 +/* Called with ts->lock held. */
 +static int nvt_update_firmware(struct nvt_ts *ts)
 +{
-+	const struct firmware *fw;
 +	struct device *dev = &ts->spi->dev;
++	const struct firmware *fw = NULL;
++	struct firmware cached;
++	const struct firmware *img;
 +	size_t need;
 +	int ret;
 +
-+	ret = request_firmware(&fw, ts->fw_name, dev);
-+	if (ret) {
-+		dev_err(dev, "cannot load %s: %d\n", ts->fw_name, ret);
-+		return ret;
++	if (ts->fw_cache) {
++		cached.size = ts->fw_cache_size;
++		cached.data = ts->fw_cache;
++		cached.priv = NULL;
++		img = &cached;
++	} else {
++		ret = request_firmware(&fw, ts->fw_name, dev);
++		if (ret) {
++			dev_err(dev, "cannot load %s: %d\n", ts->fw_name, ret);
++			return ret;
++		}
++		img = fw;
 +	}
 +
-+	ret = nvt_fw_find_write_size(fw, &need);
++	ret = nvt_fw_find_write_size(img, &need);
 +	if (ret) {
 +		dev_err(dev, "%s: end flag not found\n", ts->fw_name);
 +		goto out;
 +	}
 +
-+	if ((u8)(fw->data[need - SZ_4K] + fw->data[need - SZ_4K + 1]) != 0xFF) {
++	if ((u8)(img->data[need - SZ_4K] + img->data[need - SZ_4K + 1]) != 0xFF) {
 +		dev_err(dev, "%s: FW_VER + FW_VER_BAR is not 0xFF\n", ts->fw_name);
 +		ret = -ENOEXEC;
 +		goto out;
 +	}
 +
-+	ret = nvt_fw_parse_header(ts, fw);
++	ret = nvt_fw_parse_header(ts, img);
 +	if (ret) {
 +		dev_err(dev, "%s: bad firmware header\n", ts->fw_name);
 +		goto out;
 +	}
 +
-+	ret = nvt_download_firmware(ts, fw);
++	ret = nvt_download_firmware(ts, img);
 +	kfree(ts->bin_map);
 +	ts->bin_map = NULL;
 +	ts->partitions = 0;
@@ -12812,11 +12934,28 @@ index 000000000..5e13e2ee0
 +		goto out;
 +	}
 +
++	/* Keep a copy so later reloads do not depend on the filesystem. */
++	if (!ts->fw_cache) {
++		ts->fw_cache = devm_kmemdup(dev, fw->data, fw->size, GFP_KERNEL);
++		if (ts->fw_cache) {
++			ts->fw_cache_size = fw->size;
++			dev_dbg(dev, "firmware cached (%zu bytes)\n", fw->size);
++		}
++	}
++
 +	nvt_get_fw_info(ts);
 +	dev_info(dev, "%s firmware running (fw_ver 0x%02X, PID 0x%04X)\n",
 +		 ts->chip_name, ts->fw_ver, ts->pid);
++	dev_info(dev, "sensor grid %ux%u, coordinate range %ux%u\n",
++		 ts->x_num, ts->y_num, ts->abs_x_max, ts->abs_y_max);
++	if (ts->abs_x_max &&
++	    (input_abs_get_max(ts->input, ABS_MT_POSITION_X) + 1 != ts->abs_x_max ||
++	     input_abs_get_max(ts->input, ABS_MT_POSITION_Y) + 1 != ts->abs_y_max))
++		dev_warn(dev, "input range %dx%d differs from the chip's range, positions will be scaled wrongly\n",
++			 input_abs_get_max(ts->input, ABS_MT_POSITION_X) + 1,
++			 input_abs_get_max(ts->input, ABS_MT_POSITION_Y) + 1);
 +out:
-+	release_firmware(fw);
++	release_firmware(fw);	/* NULL is fine */
 +	return ret;
 +}
 +
@@ -12881,6 +13020,8 @@ index 000000000..5e13e2ee0
 +		goto out;
 +	}
 +
++	dev_dbg(&ts->spi->dev, "frame: %*ph\n", 18, &pd[1]);
++
 +	for (i = 0; i < NVT_MAX_FINGERS; i++) {
 +		const u8 *p = &pd[1 + 6 * i];
 +		unsigned int id = p[0] >> 3;
@@ -12919,16 +13060,22 @@ index 000000000..5e13e2ee0
 +					 fw_work);
 +	int ret;
 +
++	bool plugged;
++
 +	if (!READ_ONCE(ts->panel_on))
 +		return;
++
++	plugged = nvt_charger_present();
 +
 +	mutex_lock(&ts->lock);
 +
 +	WRITE_ONCE(ts->active, false);
 +	nvt_irq_set(ts, false);
++	ts->charger_sent = false;	/* a freshly started firmware knows nothing */
 +
 +	ret = nvt_update_firmware(ts);
 +	if (!ret && READ_ONCE(ts->panel_on)) {
++		nvt_apply_charger(ts, plugged);
 +		ts->wdt_cnt = 0;
 +		WRITE_ONCE(ts->active, true);
 +		nvt_irq_set(ts, true);
@@ -13019,6 +13166,27 @@ index 000000000..5e13e2ee0
 +	return 0;
 +}
 +
++/*
++ * Wait for the panel before touching the hardware, so a deferred probe has no
++ * side effects (no reset pulses on the chip, no input device appearing and
++ * vanishing).
++ */
++static int nvt_panel_ready(struct device *dev)
++{
++	struct device_node *np = of_parse_phandle(dev->of_node, "panel", 0);
++	struct drm_panel *panel;
++
++	if (!np)
++		return 0;	/* nothing to follow */
++
++	panel = of_drm_find_panel(np);
++	of_node_put(np);
++
++	if (IS_ERR(panel))
++		return PTR_ERR(panel) == -ENODEV ? 0 : PTR_ERR(panel);
++	return 0;
++}
++
 +static int nvt_probe(struct spi_device *spi)
 +{
 +	struct device *dev = &spi->dev;
@@ -13038,6 +13206,7 @@ index 000000000..5e13e2ee0
 +	mutex_init(&ts->lock);
 +	spin_lock_init(&ts->irq_lock);
 +	INIT_DELAYED_WORK(&ts->fw_work, nvt_fw_work);
++	INIT_WORK(&ts->psy_work, nvt_psy_work);
 +
 +	ts->xbuf = devm_kzalloc(dev, NVT_XBUF_SIZE, GFP_KERNEL);
 +	ts->rbuf = devm_kzalloc(dev, NVT_RBUF_SIZE, GFP_KERNEL);
@@ -13062,11 +13231,17 @@ index 000000000..5e13e2ee0
 +		return dev_err_probe(dev, ret, "spi_setup failed\n");
 +
 +	/* Logical 1 = reset asserted; the DT flag says the pin is active low. */
-+	ts->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	ts->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_ASIS);
 +	if (IS_ERR(ts->reset))
 +		return dev_err_probe(dev, PTR_ERR(ts->reset), "reset gpio\n");
 +
++	ret = nvt_panel_ready(dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "waiting for the panel\n");
++
 +	/* Same order as the downstream driver: engine reset, then release RESX. */
++	if (ts->reset)
++		gpiod_direction_output(ts->reset, 1);	/* assert */
 +	nvt_eng_reset(ts);
 +	gpiod_set_value_cansleep(ts->reset, 0);
 +	msleep(10);
@@ -13089,6 +13264,16 @@ index 000000000..5e13e2ee0
 +	ret = devm_add_action_or_reset(dev, nvt_stop, ts);
 +	if (ret)
 +		return ret;
++
++	ts->psy_nb.notifier_call = nvt_psy_notify;
++	ret = power_supply_reg_notifier(&ts->psy_nb);
++	if (ret) {
++		dev_warn(dev, "no charger notifications (%d)\n", ret);
++	} else {
++		ret = devm_add_action_or_reset(dev, nvt_psy_unreg, ts);
++		if (ret)
++			return ret;
++	}
 +
 +	ts->panel_follower.funcs = &nvt_panel_follower_funcs;
 +	ret = devm_drm_panel_add_follower(dev, &ts->panel_follower);
