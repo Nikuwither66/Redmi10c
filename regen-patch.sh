@@ -9,6 +9,7 @@ git add -N \
 	arch/arm64/boot/dts/qcom/sm6225-xiaomi-rain.dts \
 	arch/arm64/boot/dts/qcom/sm6225.dtsi \
 	drivers/input/touchscreen/fts_spi \
+	drivers/input/touchscreen/nt36xxx_spi \
 	drivers/media/i2c/ov02b1b.c \
 	drivers/gpu/drm/panel/Kconfig \
 	drivers/gpu/drm/panel/Makefile \
