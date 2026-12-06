@@ -13,6 +13,7 @@ git add -N \
 	drivers/media/i2c/ov02b1b.c \
 	drivers/gpu/drm/panel/Kconfig \
 	drivers/gpu/drm/panel/Makefile \
+	drivers/gpu/drm/panel/panel-boe-nt36525b-c3q.c \
 	drivers/gpu/drm/panel/panel-xinli-ft8006s.c \
 	drivers/gpu/drm/msm/dsi/phy/dsi_phy.c \
 	drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c \
