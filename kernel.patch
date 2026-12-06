@@ -172,7 +172,7 @@ new file mode 100644
 index 000000000..3531788d1
 --- /dev/null
 +++ b/arch/arm64/boot/dts/qcom/sm6225-xiaomi-fog.dts
-@@ -0,0 +1,1544 @@
+@@ -0,0 +1,1548 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2026 Damir00109 <internet00109@gmail.com>
@@ -1109,7 +1109,11 @@ index 000000000..3531788d1
 +	pinctrl-0 = <&sde_te_default &lcm1p8en_default &lcmblen_default>;
 +
 +	panel: panel@0 {
-+		compatible = "xinli,ft8006s";
++		/*
++		 * BOE NT36525B panel (Android c3q_35_02_0a).  Xinli FT8006S units
++		 * (c3q_43_03_0b) need: compatible = "xinli,ft8006s";
++		 */
++		compatible = "xiaomi,c3q-boe-nt36525b";
 +		reg = <0>;
 +		reset-gpios = <&tlmm 82 GPIO_ACTIVE_HIGH>;
 +		enp-gpios = <&tlmm 98 GPIO_ACTIVE_HIGH>;
@@ -5570,7 +5574,7 @@ diff --git a/drivers/gpu/drm/panel/Kconfig b/drivers/gpu/drm/panel/Kconfig
 index cbdf7b8f7..da8b1f2d1 100644
 --- a/drivers/gpu/drm/panel/Kconfig
 +++ b/drivers/gpu/drm/panel/Kconfig
-@@ -1406,6 +1406,15 @@ config DRM_PANEL_WIDECHIPS_WS2401
+@@ -1406,6 +1406,25 @@ config DRM_PANEL_WIDECHIPS_WS2401
  	  480x800 display controller used in panels such as Samsung LMS380KF01.
  	  This display is used in the Samsung Galaxy Ace 2 GT-I8160 (Codina).
  
@@ -5583,6 +5587,16 @@ index cbdf7b8f7..da8b1f2d1 100644
 +	  Say Y here for the Xinli FT8006S 720x1650 video-mode DSI panel
 +	  used on Xiaomi Redmi 10C (rain, c3q_43_03_0b).
 +
++config DRM_PANEL_BOE_NT36525B_C3Q
++	tristate "BOE NT36525B panel (Xiaomi Redmi 10C c3q_35_02_0a)"
++	depends on OF
++	depends on DRM_MIPI_DSI
++	depends on BACKLIGHT_CLASS_DEVICE
++	help
++	  Say Y here for the BOE NT36525B 720x1650 video-mode DSI panel
++	  (Novatek touch-and-display controller) used on some Xiaomi
++	  Redmi 10C units (fog/rain, panel c3q_35_02_0a).
++
  config DRM_PANEL_XINPENG_XPP055C272
  	tristate "Xinpeng XPP055C272 panel driver"
  	depends on OF
@@ -5590,12 +5604,634 @@ diff --git a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
 index 3b523cf37..cdcd1a222 100644
 --- a/drivers/gpu/drm/panel/Makefile
 +++ b/drivers/gpu/drm/panel/Makefile
-@@ -136,4 +136,5 @@ obj-$(CONFIG_DRM_PANEL_VISIONOX_RM692E5) += panel-visionox-rm692e5.o
+@@ -136,4 +136,6 @@ obj-$(CONFIG_DRM_PANEL_VISIONOX_RM692E5) += panel-visionox-rm692e5.o
  obj-$(CONFIG_DRM_PANEL_VISIONOX_VTDR6130) += panel-visionox-vtdr6130.o
  obj-$(CONFIG_DRM_PANEL_VISIONOX_R66451) += panel-visionox-r66451.o
  obj-$(CONFIG_DRM_PANEL_WIDECHIPS_WS2401) += panel-widechips-ws2401.o
 +obj-$(CONFIG_DRM_PANEL_XINLI_FT8006S) += panel-xinli-ft8006s.o
++obj-$(CONFIG_DRM_PANEL_BOE_NT36525B_C3Q) += panel-boe-nt36525b-c3q.o
  obj-$(CONFIG_DRM_PANEL_XINPENG_XPP055C272) += panel-xinpeng-xpp055c272.o
+diff --git a/drivers/gpu/drm/panel/panel-boe-nt36525b-c3q.c b/drivers/gpu/drm/panel/panel-boe-nt36525b-c3q.c
+new file mode 100644
+index 000000000..a96c4cf70
+--- /dev/null
++++ b/drivers/gpu/drm/panel/panel-boe-nt36525b-c3q.c
+@@ -0,0 +1,615 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * BOE NT36525B video-mode DSI panel - Xiaomi Redmi 10C (fog/rain), the
++ * "c3q_35_02_0a" variant (Novatek NT36525B display + touch controller).
++ *
++ * Init sequence, timings and power/reset sequence come from the stock
++ * Android device tree node dsi_panel_c3q_35_02_0a_fhdp_video.  The chip is a
++ * touch-and-display controller, so these values also set when it scans the
++ * touchscreen: wrong porches or a missing init sequence show up as noise,
++ * ghost touches and glitches as well as display problems.
++ *
++ * Structure follows panel-xinli-ft8006s.c from the same tree.
++ */
++
++#include <linux/backlight.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/regulator/consumer.h>
++#include <linux/swab.h>
++
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_panel.h>
++
++#include <video/mipi_display.h>
++
++/*
++ * Android bl_ctrl_dcs with bl_inverted_dbv: the 11-bit level goes out most
++ * significant byte first ("51 07 ff" for 0x7ff), which is a byte swap of the
++ * little-endian value that mipi_dsi_dcs_set_display_brightness() sends.
++ * Default is about 30% to stay clear of any overcurrent trouble.
++ */
++#define NT36525B_BL_DEFAULT	0x266
++#define NT36525B_BL_MAX		0x7ff
++
++struct boe_nt36525b {
++	struct drm_panel panel;
++	struct mipi_dsi_device *dsi;
++	struct gpio_desc *reset_gpio;
++	struct gpio_desc *enp_gpio;
++	struct gpio_desc *enn_gpio;
++	struct regulator *vddio;
++	bool prepared;
++};
++
++static inline struct boe_nt36525b *to_boe_nt36525b(struct drm_panel *panel)
++{
++	return container_of(panel, struct boe_nt36525b, panel);
++}
++
++static u16 boe_nt36525b_bl_pack(u16 brightness)
++{
++	return swab16(brightness);
++}
++
++/*
++ * Stock init sequence, one record per DSI long write:
++ *   { payload length, wait after it in ms, payload bytes... }
++ * 251 writes; the stock list ends with sleep-out (90 ms wait) and display-on,
++ * which are sent separately below.  Payloads are mostly "register, value"
++ * pairs, with Novatek page switches (0xff, <page>) in between.
++ */
++static const u8 boe_nt36525b_init[] = {
++	2, 1, 0xff, 0x20,
++	2, 0, 0xfb, 0x01,
++	13, 0, 0xc3, 0x27, 0x26, 0x1e, 0x20, 0x19, 0x18, 0x17, 0x16, 0x15, 0x13, 0x07, 0x03,
++	2, 0, 0x00, 0x01,
++	2, 0, 0x01, 0x55,
++	2, 0, 0x03, 0x55,
++	2, 0, 0x05, 0x99,
++	2, 0, 0x07, 0x49,
++	2, 0, 0x08, 0xdd,
++	2, 0, 0x0e, 0x69,
++	2, 0, 0x0f, 0x7d,
++	2, 0, 0x94, 0xc0,
++	2, 0, 0x95, 0x09,
++	2, 0, 0x96, 0x1d,
++	2, 0, 0x6d, 0x44,
++	2, 0, 0x69, 0x91,
++	2, 0, 0x1f, 0x02,
++	2, 1, 0xff, 0x23,
++	2, 0, 0xfb, 0x01,
++	2, 0, 0x00, 0x68,
++	2, 0, 0x07, 0x00,
++	2, 0, 0x08, 0x01,
++	2, 0, 0x09, 0x80,
++	2, 0, 0x10, 0x00,
++	2, 0, 0x11, 0x00,
++	2, 0, 0x12, 0x90,
++	2, 0, 0x15, 0x49,
++	2, 0, 0x16, 0x09,
++	2, 0, 0x19, 0x00,
++	2, 0, 0x1a, 0x00,
++	2, 0, 0x1b, 0x08,
++	2, 0, 0x1c, 0x0a,
++	2, 0, 0x1d, 0x0c,
++	2, 0, 0x1e, 0x12,
++	2, 0, 0x1f, 0x16,
++	2, 0, 0x20, 0x1a,
++	2, 0, 0x21, 0x1c,
++	2, 0, 0x22, 0x20,
++	2, 0, 0x23, 0x24,
++	2, 0, 0x24, 0x28,
++	2, 0, 0x25, 0x2c,
++	2, 0, 0x26, 0x30,
++	2, 0, 0x27, 0x38,
++	2, 0, 0x28, 0x3c,
++	2, 0, 0x29, 0x10,
++	2, 0, 0x2a, 0x20,
++	2, 0, 0x2b, 0x20,
++	2, 0, 0x30, 0xff,
++	2, 0, 0x31, 0xfe,
++	2, 0, 0x32, 0xfd,
++	2, 0, 0x33, 0xfc,
++	2, 0, 0x34, 0xfb,
++	2, 0, 0x35, 0xfa,
++	2, 0, 0x36, 0xf9,
++	2, 0, 0x37, 0xf8,
++	2, 0, 0x38, 0xf7,
++	2, 0, 0x39, 0xf6,
++	2, 0, 0x3a, 0xf5,
++	2, 0, 0x3b, 0xf4,
++	2, 0, 0x3d, 0xf3,
++	2, 0, 0x3f, 0xf2,
++	2, 0, 0x40, 0xf1,
++	2, 0, 0x41, 0xf0,
++	2, 0, 0x45, 0xff,
++	2, 0, 0x46, 0xfe,
++	2, 0, 0x47, 0xfd,
++	2, 0, 0x48, 0xfb,
++	2, 0, 0x49, 0xf9,
++	2, 0, 0x4a, 0xf6,
++	2, 0, 0x4b, 0xf2,
++	2, 0, 0x4c, 0xed,
++	2, 0, 0x4d, 0xe7,
++	2, 0, 0x4e, 0xe0,
++	2, 0, 0x4f, 0xd8,
++	2, 0, 0x50, 0xce,
++	2, 0, 0x51, 0xc2,
++	2, 0, 0x52, 0xb4,
++	2, 0, 0x53, 0xa4,
++	2, 0, 0x54, 0x94,
++	2, 0, 0x58, 0xff,
++	2, 0, 0x59, 0xfe,
++	2, 0, 0x5a, 0xfc,
++	2, 0, 0x5b, 0xf9,
++	2, 0, 0x5c, 0xf5,
++	2, 0, 0x5d, 0xf1,
++	2, 0, 0x5e, 0xed,
++	2, 0, 0x5f, 0xe8,
++	2, 0, 0x60, 0xe2,
++	2, 0, 0x61, 0xdc,
++	2, 0, 0x62, 0xd6,
++	2, 0, 0x63, 0xcf,
++	2, 0, 0x64, 0xc7,
++	2, 0, 0x65, 0xbe,
++	2, 0, 0x66, 0xae,
++	2, 0, 0x67, 0x9e,
++	2, 1, 0xff, 0x24,
++	2, 0, 0xfb, 0x01,
++	2, 0, 0x5e, 0x06,
++	2, 0, 0x81, 0x07,
++	2, 0, 0x83, 0x07,
++	2, 0, 0x93, 0x10,
++	2, 0, 0x94, 0x14,
++	2, 0, 0x00, 0x00,
++	2, 0, 0x01, 0x22,
++	2, 0, 0x02, 0x1d,
++	2, 0, 0x03, 0x21,
++	2, 0, 0x04, 0x04,
++	2, 0, 0x05, 0x0c,
++	2, 0, 0x06, 0x0d,
++	2, 0, 0x07, 0x0e,
++	2, 0, 0x08, 0x0f,
++	2, 0, 0x09, 0x10,
++	2, 0, 0x0a, 0x11,
++	2, 0, 0x0b, 0x1c,
++	2, 0, 0x0c, 0x1c,
++	2, 0, 0x0d, 0x00,
++	2, 0, 0x0e, 0x00,
++	2, 0, 0x0f, 0x00,
++	2, 0, 0x10, 0x00,
++	2, 0, 0x11, 0x00,
++	2, 0, 0x12, 0x00,
++	2, 0, 0x13, 0x00,
++	2, 0, 0x14, 0x00,
++	2, 0, 0x15, 0x00,
++	2, 0, 0x16, 0x00,
++	2, 0, 0x17, 0x22,
++	2, 0, 0x18, 0x1d,
++	2, 0, 0x19, 0x21,
++	2, 0, 0x1a, 0x04,
++	2, 0, 0x1b, 0x0c,
++	2, 0, 0x1c, 0x0d,
++	2, 0, 0x1d, 0x0e,
++	2, 0, 0x1e, 0x0f,
++	2, 0, 0x1f, 0x10,
++	2, 0, 0x20, 0x11,
++	2, 0, 0x21, 0x1c,
++	2, 0, 0x22, 0x1c,
++	2, 0, 0x23, 0x00,
++	2, 0, 0x24, 0x00,
++	2, 0, 0x25, 0x00,
++	2, 0, 0x26, 0x00,
++	2, 0, 0x27, 0x00,
++	2, 0, 0x28, 0x00,
++	2, 0, 0x29, 0x00,
++	2, 0, 0x2a, 0x00,
++	2, 0, 0x2b, 0x00,
++	2, 0, 0x2f, 0x11,
++	2, 0, 0x30, 0x00,
++	2, 0, 0x31, 0x00,
++	2, 0, 0x32, 0x00,
++	2, 0, 0x33, 0x11,
++	2, 0, 0x34, 0x00,
++	2, 0, 0x35, 0x00,
++	2, 0, 0x36, 0x00,
++	2, 0, 0x37, 0x66,
++	2, 0, 0x38, 0x66,
++	2, 0, 0x39, 0x00,
++	2, 0, 0x3a, 0x9b,
++	2, 0, 0x3b, 0x88,
++	2, 0, 0x3d, 0x51,
++	2, 0, 0x4d, 0x45,
++	2, 0, 0x4e, 0x61,
++	2, 0, 0x4f, 0x23,
++	2, 0, 0x50, 0x00,
++	2, 0, 0x51, 0x32,
++	2, 0, 0x52, 0x16,
++	2, 0, 0x53, 0x54,
++	2, 0, 0x54, 0x00,
++	2, 0, 0x55, 0x4b,
++	2, 0, 0x56, 0x66,
++	2, 0, 0x58, 0x21,
++	2, 0, 0x59, 0x00,
++	2, 0, 0x5a, 0x9b,
++	2, 0, 0x5b, 0x88,
++	2, 0, 0x5c, 0x80,
++	2, 0, 0x5d, 0x0f,
++	2, 0, 0x5e, 0x0c,
++	2, 0, 0x5f, 0x00,
++	2, 0, 0x88, 0x32,
++	2, 0, 0x89, 0x40,
++	2, 0, 0x8a, 0x8f,
++	2, 0, 0x8d, 0x00,
++	2, 0, 0x8e, 0x0f,
++	2, 0, 0x60, 0x30,
++	2, 0, 0x61, 0x72,
++	2, 0, 0x64, 0x31,
++	2, 0, 0x80, 0x12,
++	2, 0, 0x81, 0x0d,
++	2, 0, 0x82, 0x12,
++	2, 0, 0x83, 0x0d,
++	2, 0, 0x84, 0x80,
++	2, 0, 0x85, 0x01,
++	2, 0, 0x86, 0x04,
++	2, 0, 0x91, 0x40,
++	2, 0, 0x92, 0xac,
++	2, 0, 0x98, 0x00,
++	2, 0, 0xab, 0x00,
++	2, 0, 0xad, 0x00,
++	2, 0, 0xaf, 0x04,
++	2, 0, 0xb0, 0x05,
++	2, 0, 0xb1, 0xa8,
++	2, 1, 0xff, 0x25,
++	2, 0, 0xfb, 0x01,
++	2, 0, 0x17, 0x82,
++	2, 0, 0x18, 0x06,
++	2, 0, 0x19, 0x0f,
++	2, 0, 0xc0, 0x07,
++	2, 0, 0xc2, 0x84,
++	2, 0, 0xc6, 0x12,
++	2, 0, 0xca, 0x1c,
++	2, 0, 0xcb, 0x1c,
++	2, 0, 0xcc, 0x1c,
++	2, 0, 0xcd, 0x00,
++	2, 0, 0xce, 0x00,
++	2, 0, 0xd3, 0x55,
++	2, 0, 0xd4, 0xcc,
++	2, 0, 0xd5, 0x11,
++	2, 0, 0xd6, 0x1c,
++	2, 0, 0xd7, 0x11,
++	2, 0, 0x0a, 0x82,
++	2, 0, 0x0b, 0x11,
++	2, 0, 0x0c, 0x01,
++	2, 1, 0xff, 0x26,
++	2, 0, 0xfb, 0x01,
++	2, 0, 0x00, 0xa0,
++	2, 1, 0xff, 0x27,
++	2, 0, 0xfb, 0x01,
++	2, 0, 0x13, 0x00,
++	2, 0, 0x14, 0x55,
++	2, 0, 0x15, 0xb4,
++	2, 0, 0x1f, 0x55,
++	2, 0, 0x26, 0x0f,
++	2, 0, 0xc0, 0x18,
++	2, 0, 0xc1, 0xfa,
++	2, 0, 0xc7, 0x03,
++	2, 0, 0xc2, 0x00,
++	2, 0, 0xc3, 0x00,
++	2, 0, 0xc4, 0xfa,
++	2, 0, 0xc5, 0x00,
++	2, 0, 0xc6, 0x00,
++	2, 0, 0xff, 0x24,
++	2, 0, 0xfb, 0x01,
++	2, 0, 0xc3, 0x01,
++	2, 0, 0xc4, 0x54,
++	2, 1, 0xff, 0x10,
++	2, 0, 0xfb, 0x01,
++	3, 0, 0x51, 0x00, 0x00,
++	2, 0, 0x53, 0x2c,
++	2, 0, 0x55, 0x00,
++	3, 0, 0x68, 0x03, 0x01,
++	2, 0, 0xba, 0x03,
++};
++
++static void boe_nt36525b_bias_on(struct boe_nt36525b *ctx)
++{
++	if (ctx->enp_gpio) {
++		gpiod_set_value_cansleep(ctx->enp_gpio, 1);
++		usleep_range(5000, 6000);
++	}
++	if (ctx->enn_gpio) {
++		gpiod_set_value_cansleep(ctx->enn_gpio, 1);
++		usleep_range(5000, 6000);
++	}
++}
++
++static void boe_nt36525b_bias_off(struct boe_nt36525b *ctx)
++{
++	if (ctx->enn_gpio)
++		gpiod_set_value_cansleep(ctx->enn_gpio, 0);
++	if (ctx->enp_gpio)
++		gpiod_set_value_cansleep(ctx->enp_gpio, 0);
++}
++
++/* Android reset-sequence <0 3 1 3 0 3 1 3>: level, then delay in ms, twice. */
++static void boe_nt36525b_reset(struct boe_nt36525b *ctx)
++{
++	int i;
++
++	if (!ctx->reset_gpio)
++		return;
++
++	for (i = 0; i < 2; i++) {
++		gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++		usleep_range(3000, 4000);
++		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++		usleep_range(3000, 4000);
++	}
++}
++
++static int boe_nt36525b_on(struct boe_nt36525b *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++	size_t i = 0;
++
++	/* the stock on-command-state is dsi_lp_mode */
++	ctx->dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++
++	while (i < sizeof(boe_nt36525b_init)) {
++		u8 len = boe_nt36525b_init[i];
++		u8 wait = boe_nt36525b_init[i + 1];
++
++		mipi_dsi_dcs_write_buffer_multi(&dsi_ctx,
++						&boe_nt36525b_init[i + 2], len);
++		if (wait)
++			mipi_dsi_usleep_range(&dsi_ctx, wait * 1000,
++					      wait * 1000 + 500);
++		i += 2 + len;
++	}
++
++	mipi_dsi_dcs_exit_sleep_mode_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 90);
++	mipi_dsi_dcs_set_display_on_multi(&dsi_ctx);
++
++	mipi_dsi_dcs_set_display_brightness_multi(&dsi_ctx,
++				boe_nt36525b_bl_pack(NT36525B_BL_DEFAULT));
++	mipi_dsi_msleep(&dsi_ctx, 10);
++
++	ctx->dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++
++	return dsi_ctx.accum_err;
++}
++
++static int boe_nt36525b_off(struct boe_nt36525b *ctx)
++{
++	struct mipi_dsi_multi_context dsi_ctx = { .dsi = ctx->dsi };
++
++	/* stock off-command, sent in high speed mode */
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xff, 0x10);
++	mipi_dsi_dcs_write_seq_multi(&dsi_ctx, 0xfb, 0x01);
++	mipi_dsi_dcs_set_display_off_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 50);
++	mipi_dsi_dcs_enter_sleep_mode_multi(&dsi_ctx);
++	mipi_dsi_msleep(&dsi_ctx, 150);
++
++	return dsi_ctx.accum_err;
++}
++
++static int boe_nt36525b_prepare(struct drm_panel *panel)
++{
++	struct boe_nt36525b *ctx = to_boe_nt36525b(panel);
++	int ret;
++
++	if (ctx->prepared)
++		return 0;
++
++	if (ctx->vddio) {
++		ret = regulator_enable(ctx->vddio);
++		if (ret)
++			return ret;
++		msleep(20);	/* qcom,supply-post-on-sleep */
++	}
++
++	boe_nt36525b_bias_on(ctx);
++	boe_nt36525b_reset(ctx);
++
++	ret = boe_nt36525b_on(ctx);
++	if (ret < 0) {
++		dev_err(panel->dev, "panel on failed: %d\n", ret);
++		if (ctx->reset_gpio)
++			gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++		boe_nt36525b_bias_off(ctx);
++		if (ctx->vddio)
++			regulator_disable(ctx->vddio);
++		return ret;
++	}
++
++	ctx->prepared = true;
++	return 0;
++}
++
++static int boe_nt36525b_unprepare(struct drm_panel *panel)
++{
++	struct boe_nt36525b *ctx = to_boe_nt36525b(panel);
++
++	if (!ctx->prepared)
++		return 0;
++
++	boe_nt36525b_off(ctx);
++	if (ctx->reset_gpio)
++		gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	boe_nt36525b_bias_off(ctx);
++	if (ctx->vddio)
++		regulator_disable(ctx->vddio);
++
++	ctx->prepared = false;
++	return 0;
++}
++
++/*
++ * 720x1650@60, from the stock timing node: hfp 120, hsync 2, hbp 118,
++ * vfp 16, vsync 2, vbp 268 -> 960 x 1936 total, 111.5 MHz pixel clock.
++ * The long vertical back porch is where the controller scans the touch
++ * sensor, so these numbers matter for touch as well.
++ */
++static const struct drm_display_mode boe_nt36525b_mode = {
++	.clock = (720 + 120 + 2 + 118) * (1650 + 16 + 2 + 268) * 60 / 1000,
++	.hdisplay = 720,
++	.hsync_start = 720 + 120,
++	.hsync_end = 720 + 120 + 2,
++	.htotal = 720 + 120 + 2 + 118,
++	.vdisplay = 1650,
++	.vsync_start = 1650 + 16,
++	.vsync_end = 1650 + 16 + 2,
++	.vtotal = 1650 + 16 + 2 + 268,
++	.width_mm = 68,
++	.height_mm = 156,
++};
++
++static int boe_nt36525b_get_modes(struct drm_panel *panel,
++				  struct drm_connector *connector)
++{
++	struct drm_display_mode *mode;
++
++	mode = drm_mode_duplicate(connector->dev, &boe_nt36525b_mode);
++	if (!mode)
++		return -ENOMEM;
++
++	drm_mode_set_name(mode);
++	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
++	connector->display_info.width_mm = mode->width_mm;
++	connector->display_info.height_mm = mode->height_mm;
++	drm_mode_probed_add(connector, mode);
++	return 1;
++}
++
++static const struct drm_panel_funcs boe_nt36525b_funcs = {
++	.prepare = boe_nt36525b_prepare,
++	.unprepare = boe_nt36525b_unprepare,
++	.get_modes = boe_nt36525b_get_modes,
++};
++
++static int boe_nt36525b_bl_update_status(struct backlight_device *bl)
++{
++	struct mipi_dsi_device *dsi = bl_get_data(bl);
++	u16 brightness = backlight_get_brightness(bl);
++	int ret;
++
++	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++	ret = mipi_dsi_dcs_set_display_brightness(dsi,
++				boe_nt36525b_bl_pack(brightness));
++	dsi->mode_flags &= ~MIPI_DSI_MODE_LPM;
++
++	return ret;
++}
++
++static const struct backlight_ops boe_nt36525b_bl_ops = {
++	.update_status = boe_nt36525b_bl_update_status,
++};
++
++static int boe_nt36525b_probe(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	struct boe_nt36525b *ctx;
++	struct backlight_device *bl;
++	int ret;
++
++	ctx = devm_drm_panel_alloc(dev, struct boe_nt36525b, panel,
++				   &boe_nt36525b_funcs,
++				   DRM_MODE_CONNECTOR_DSI);
++	if (IS_ERR(ctx))
++		return PTR_ERR(ctx);
++
++	ctx->dsi = dsi;
++	mipi_dsi_set_drvdata(dsi, ctx);
++
++	ctx->vddio = devm_regulator_get_optional(dev, "vddio");
++	if (IS_ERR(ctx->vddio)) {
++		ret = PTR_ERR(ctx->vddio);
++		if (ret != -ENODEV)
++			return dev_err_probe(dev, ret, "vddio\n");
++		ctx->vddio = NULL;
++	}
++
++	ctx->reset_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
++	if (IS_ERR(ctx->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio), "reset\n");
++
++	ctx->enp_gpio = devm_gpiod_get_optional(dev, "enp", GPIOD_OUT_HIGH);
++	if (IS_ERR(ctx->enp_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->enp_gpio), "enp\n");
++
++	ctx->enn_gpio = devm_gpiod_get_optional(dev, "enn", GPIOD_OUT_HIGH);
++	if (IS_ERR(ctx->enn_gpio))
++		return dev_err_probe(dev, PTR_ERR(ctx->enn_gpio), "enn\n");
++
++	dsi->lanes = 4;
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	/*
++	 * Android: non_burst_sync_event, EOT packet appended, clock lane not
++	 * forced to high speed.
++	 */
++	dsi->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_CLOCK_NON_CONTINUOUS;
++
++	ctx->panel.prepare_prev_first = true;
++
++	ret = drm_panel_of_backlight(&ctx->panel);
++	if (ret)
++		return ret;
++	if (!ctx->panel.backlight) {
++		const struct backlight_properties props = {
++			.type = BACKLIGHT_RAW,
++			.brightness = NT36525B_BL_DEFAULT,
++			.max_brightness = NT36525B_BL_MAX,
++		};
++
++		bl = devm_backlight_device_register(dev, dev_name(dev), dev,
++						    dsi, &boe_nt36525b_bl_ops,
++						    &props);
++		if (IS_ERR(bl))
++			return PTR_ERR(bl);
++		ctx->panel.backlight = bl;
++	}
++
++	drm_panel_add(&ctx->panel);
++
++	ret = mipi_dsi_attach(dsi);
++	if (ret < 0) {
++		drm_panel_remove(&ctx->panel);
++		return ret;
++	}
++
++	return 0;
++}
++
++static void boe_nt36525b_remove(struct mipi_dsi_device *dsi)
++{
++	struct boe_nt36525b *ctx = mipi_dsi_get_drvdata(dsi);
++
++	mipi_dsi_detach(dsi);
++	drm_panel_remove(&ctx->panel);
++}
++
++static const struct of_device_id boe_nt36525b_of_match[] = {
++	{ .compatible = "xiaomi,c3q-boe-nt36525b" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, boe_nt36525b_of_match);
++
++static struct mipi_dsi_driver boe_nt36525b_driver = {
++	.probe = boe_nt36525b_probe,
++	.remove = boe_nt36525b_remove,
++	.driver = {
++		.name = "panel-boe-nt36525b-c3q",
++		.of_match_table = boe_nt36525b_of_match,
++	},
++};
++module_mipi_dsi_driver(boe_nt36525b_driver);
++
++MODULE_DESCRIPTION("BOE NT36525B video-mode DSI panel (Xiaomi c3q_35_02_0a)");
++MODULE_LICENSE("GPL");
 diff --git a/drivers/gpu/drm/panel/panel-xinli-ft8006s.c b/drivers/gpu/drm/panel/panel-xinli-ft8006s.c
 new file mode 100644
 index 000000000..6ea9a1030
